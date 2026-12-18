@@ -151,8 +151,15 @@ class _AppDrawerState extends State<AppDrawer> {
                 _buildMenuItem(
                   context,
                   icon: Icons.history,
-                  title: 'Riwayat',
+                  title: 'Riwayat Kedatangan',
                   route: '/history',
+                  currentRoute: currentRoute,
+                ),
+                _buildMenuItem(
+                  context,
+                  icon: Icons.link_rounded,
+                  title: 'Riwayat Pengawinan',
+                  route: '/pair-history',
                   currentRoute: currentRoute,
                 ),
               ],

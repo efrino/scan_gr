@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/constants/api_constants.dart';
 import '../../core/services/api_client.dart';
 import '../../core/services/pending_scan_service.dart';
+import '../../shared/app_colors.dart';
 
 // State global untuk menyimpan kondisi flash agar persisten antar halaman
 bool globalFlashEnabled = false;
@@ -419,14 +420,13 @@ class _ScanPageState extends State<ScanPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      extendBodyBehindAppBar: true,
       appBar: AppBar(
         title: const Text(
-          'Scan Labelbox',
+          'Scan Kedatangan',
           style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white),
         ),
         centerTitle: true,
-        backgroundColor: Colors.transparent,
+        backgroundColor: AppColors.arrival,
         elevation: 0,
         iconTheme: const IconThemeData(color: Colors.white),
         actions: [
@@ -588,29 +588,11 @@ class _ScanOverlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final top = MediaQuery.of(context).padding.top;
     final bottom = MediaQuery.of(context).padding.bottom;
 
     return Positioned.fill(
       child: Stack(
         children: [
-          // Gradient atas — jaga keterbacaan AppBar
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            height: 140,
-            child: Container(
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [Colors.black54, Colors.transparent],
-                ),
-              ),
-            ),
-          ),
-
           // Gradient bawah — area hint text
           Positioned(
             bottom: 0,
@@ -630,7 +612,7 @@ class _ScanOverlay extends StatelessWidget {
 
           // ── Corner brackets ──────────────────────────────────────────
           Positioned(
-            top: top,
+            top: _margin,
             left: _margin,
             child: _Corner(
               isLeft: true,
@@ -641,7 +623,7 @@ class _ScanOverlay extends StatelessWidget {
             ),
           ),
           Positioned(
-            top: top,
+            top: _margin,
             right: _margin,
             child: _Corner(
               isLeft: false,
@@ -699,7 +681,7 @@ class _ScanOverlay extends StatelessWidget {
                     ),
                     const SizedBox(width: 8),
                     Text(
-                      'Arahkan kamera ke barcode',
+                      'Arahkan kamera ke label box',
                       style: TextStyle(
                         color: Colors.white.withValues(alpha: 0.9),
                         fontSize: 14,

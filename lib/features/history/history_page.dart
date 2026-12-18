@@ -224,7 +224,7 @@ class _HistoryPageState extends State<HistoryPage> {
       backgroundColor: const Color(0xFFF4F6FB),
       appBar: AppBar(
         title: const Text(
-          'Riwayat Scan',
+          'Riwayat Kedatangan',
           style: TextStyle(fontWeight: FontWeight.bold),
         ),
         backgroundColor: Colors.transparent,
