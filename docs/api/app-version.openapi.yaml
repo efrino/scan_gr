@@ -16,11 +16,11 @@ info:
     - Format respons mengikuti API yang sudah ada: `{ status, message, data }`.
     - Endpoint ini TIDAK memakai token (dipanggil sebelum login).
     - Harus tersedia di dua server dengan database yang sama:
-      mspin (utama) dan 192.168.10.55 (fallback lokal).
+      mspin (utama) dan 192.168.10.157 (fallback lokal).
 servers:
   - url: https://mspin.newarmada.biz/portal-supplier/public/api
     description: Server utama (internet)
-  - url: http://192.168.10.55/portal-supplier/public/api
+  - url: http://192.168.10.157/portal-supplier/public/api
     description: Server lokal (fallback LAN)
 
 paths:
@@ -71,7 +71,7 @@ paths:
                   version_name: 1.2.0
                   min_version_code: 4
                   apk_url: https://mspin.newarmada.biz/portal-supplier/public/apk/scan_gr-1.2.0.apk
-                  apk_url_local: http://192.168.10.55/portal-supplier/public/apk/scan_gr-1.2.0.apk
+                  apk_url_local: http://192.168.10.157/portal-supplier/public/apk/scan_gr-1.2.0.apk
                   apk_size: 69284498
                   apk_sha256: 3f1c9a0e5b7d2c4f6a8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d9f0a2c4e6b8d0f1a
                   release_notes: |-
@@ -156,7 +156,7 @@ paths:
       security: []
       servers:
         - url: https://mspin.newarmada.biz/portal-supplier/public
-        - url: http://192.168.10.55/portal-supplier/public
+        - url: http://192.168.10.157/portal-supplier/public
       parameters:
         - name: file
           in: path
