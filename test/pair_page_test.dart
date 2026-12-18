@@ -13,12 +13,13 @@ const id = 'M014516074867261201000100-001';
 const tag = 'TAG:$id';
 const otherId = 'M014516074867261201000100-002';
 
-Map<String, dynamic> label({bool paired = false}) => {
+Map<String, dynamic> label({bool paired = false, String by = 'M.9671'}) => {
   'id_box_label': id,
   'material': 'MMK403049',
   'job_no': 'TDF14SF',
   'quantity': 100,
   'lokasi': 'RAK A-03',
+  if (paired) 'paired_by': by,
   if (paired) 'paired_name': 'IBNU',
   if (paired) 'paired_at': '2026-12-17 15:20:00',
 };
@@ -36,6 +37,7 @@ http.Response reply(int status, String code, [Map<String, dynamic>? data]) =>
 
 void main() {
   late void Function(String) scan;
+  late void Function(List<String>) scanMany;
   late DateTime now;
   late List<http.Request> calls;
 
@@ -58,8 +60,9 @@ void main() {
         routes: {'/scan': (_) => const Text('HALAMAN KEDATANGAN')},
         home: PairPage(
           clock: () => now,
-          cameraBuilder: (onCode) {
-            scan = onCode;
+          cameraBuilder: (onCodes) {
+            scanMany = onCodes;
+            scan = (code) => onCodes([code]);
             return const ColoredBox(color: Colors.black);
           },
         ),
@@ -75,7 +78,7 @@ void main() {
   void away(int ms) => now = now.add(Duration(milliseconds: ms));
 
   setUp(() {
-    SharedPreferences.setMockInitialValues({'token': 'abc'});
+    SharedPreferences.setMockInitialValues({'token': 'abc', 'nik': 'M.9671'});
     ApiClient.resetFallbackState();
   });
 
@@ -146,7 +149,7 @@ void main() {
     scan('TAG:$otherId');
     await t.pump();
     expect(calls, hasLength(2));
-    expect(find.textContaining('TAG ini sudah discan'), findsOneWidget);
+    expect(find.textContaining('Baru saja discan'), findsOneWidget);
     await t.pumpAndSettle(const Duration(seconds: 1));
   });
 
@@ -194,6 +197,50 @@ void main() {
     expect(find.text('Berhasil dikawinkan'), findsOneWidget);
     await t.pump(const Duration(seconds: 3));
     await t.pumpAndSettle();
+  });
+
+  testWidgets('sudah dikawinkan orang lain bukan dianggap sukses', (t) async {
+    await open(t, [
+      () => reply(200, 'READY', label()),
+      () => reply(409, 'ALREADY_PAIRED', label(paired: true, by: 'G.9224')),
+    ]);
+    await scanCode(t, id);
+    await scanCode(t, tag);
+    expect(find.text('Sudah dikawinkan'), findsOneWidget);
+    expect(find.text('Berhasil dikawinkan'), findsNothing);
+  });
+
+  testWidgets('label box dan TAG terlihat bersamaan: dipakai yang ditunggu', (
+    t,
+  ) async {
+    await open(t, [
+      () => reply(200, 'READY', label()),
+      () => reply(422, 'MISMATCH'),
+    ]);
+    scanMany([tag, id]);
+    await t.pumpAndSettle(const Duration(milliseconds: 50));
+    expect(jsonDecode(calls.last.body), {'labelbox': id});
+    scanMany([id, tag]);
+    await t.pumpAndSettle(const Duration(milliseconds: 50));
+    expect(jsonDecode(calls.last.body), {'labelbox': id, 'tag': tag});
+  });
+
+  testWidgets('dialog sukses ditutup tepat sebelum waktunya: halaman tetap', (
+    t,
+  ) async {
+    await open(t, [
+      () => reply(200, 'READY', label()),
+      () => reply(200, 'PAIRED', label(paired: true)),
+    ]);
+    await scanCode(t, id);
+    scan(tag);
+    await t.pump(const Duration(milliseconds: 100));
+    await t.pump(const Duration(milliseconds: 2450));
+    await t.tap(find.text('Lanjut'));
+    for (var i = 0; i < 100; i++) {
+      await t.pump(const Duration(milliseconds: 20));
+    }
+    expect(find.text('Scan barcode label box'), findsOneWidget);
   });
 
   testWidgets('API belum ada di server: pesan jelas', (t) async {

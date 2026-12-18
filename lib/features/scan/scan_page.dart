@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/constants/api_constants.dart';
 import '../../core/services/api_client.dart';
 import '../../core/services/pending_scan_service.dart';
+import '../../core/services/tag_fifo_service.dart';
 import '../../shared/app_colors.dart';
 
 // State global untuk menyimpan kondisi flash agar persisten antar halaman
@@ -50,8 +51,21 @@ class _ScanPageState extends State<ScanPage> {
     super.dispose();
   }
 
+  void _setLoading(bool value) {
+    if (mounted) setState(() => _isLoading = value);
+  }
+
   Future<void> fetchLabelbox(String code) async {
-    setState(() => _isLoading = true);
+    if (TagFifoService.isTag(code)) {
+      _showSnackbar(
+        'Ini TAG FIFO. Di sini scan label box-nya',
+        color: Colors.orange,
+      );
+      await Future.delayed(const Duration(milliseconds: 1500));
+      resetScan();
+      return;
+    }
+    _setLoading(true);
     final prefs = await SharedPreferences.getInstance();
     final nik = prefs.getString('nik') ?? prefs.getString('email') ?? '';
 
@@ -79,7 +93,7 @@ class _ScanPageState extends State<ScanPage> {
         final qty = labelboxData['quantity']?.toString() ?? '';
 
         if (isScanned) {
-          setState(() => _isLoading = false);
+          _setLoading(false);
           _showSnackbar(
             'Barcode sudah discan sebelumnya',
             color: Colors.orange,
@@ -96,7 +110,7 @@ class _ScanPageState extends State<ScanPage> {
           labelboxData: labelboxData,
         );
 
-        setState(() => _isLoading = false);
+        _setLoading(false);
 
         if (result.isSuccess) {
           await _showSuccessModal(
@@ -117,7 +131,7 @@ class _ScanPageState extends State<ScanPage> {
         resetScan();
         return;
       } else {
-        setState(() => _isLoading = false);
+        _setLoading(false);
         final msg = data['message'] as String? ?? 'Data tidak ditemukan';
         debugPrint('[ScanPage] ✗ get-labelbox gagal: $msg');
         _showSnackbar(msg, color: Colors.red);
@@ -125,13 +139,13 @@ class _ScanPageState extends State<ScanPage> {
         return;
       }
     } on UnauthorizedException {
-      setState(() => _isLoading = false);
+      _setLoading(false);
       return; // sudah di-redirect ke /login oleh ApiClient
     } on ApiResponseException catch (e) {
       debugPrint(
         '[ScanPage] ✗ get-labelbox endpoint return HTML HTTP ${e.statusCode}',
       );
-      setState(() => _isLoading = false);
+      _setLoading(false);
       _showSnackbar(
         'Endpoint server tidak ditemukan (HTTP ${e.statusCode})',
         color: Colors.red,
@@ -146,7 +160,7 @@ class _ScanPageState extends State<ScanPage> {
       // Lanjut ke fallback cache
     } catch (e) {
       debugPrint('[ScanPage] ✗ Error tidak terduga: $e');
-      setState(() => _isLoading = false);
+      _setLoading(false);
       _showSnackbar('Terjadi kesalahan koneksi ke server', color: Colors.red);
       resetScan();
       return;
@@ -159,7 +173,7 @@ class _ScanPageState extends State<ScanPage> {
       nik: nik,
       // Tidak ada labelboxData karena GET pun gagal
     );
-    setState(() => _isLoading = false);
+    _setLoading(false);
     if (mounted) {
       _showSnackbar('Offline. Barcode disimpan di lokal', color: Colors.orange);
       resetScan();
@@ -190,7 +204,8 @@ class _ScanPageState extends State<ScanPage> {
       context: context,
       barrierDismissible: false,
       barrierColor: Colors.black54,
-      builder: (_) => _SuccessDialog(title: title, material: material, qty: qty),
+      builder: (_) =>
+          _SuccessDialog(title: title, material: material, qty: qty),
     );
   }
 
@@ -239,7 +254,9 @@ class _ScanPageState extends State<ScanPage> {
       try {
         response = await request.timeout(_handoffAfter);
       } on TimeoutException {
-        debugPrint('[ScanPage] POST > ${_handoffAfter.inSeconds}s – lanjut di latar belakang');
+        debugPrint(
+          '[ScanPage] POST > ${_handoffAfter.inSeconds}s – lanjut di latar belakang',
+        );
         await PendingScanService.add(
           barcode: barcode,
           nik: nik,
@@ -412,6 +429,7 @@ class _ScanPageState extends State<ScanPage> {
   }
 
   void resetScan() {
+    if (!mounted) return;
     setState(() {
       _isScanned = false;
     });
@@ -419,91 +437,96 @@ class _ScanPageState extends State<ScanPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text(
-          'Scan Kedatangan',
-          style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white),
-        ),
-        centerTitle: true,
-        backgroundColor: AppColors.arrival,
-        elevation: 0,
-        iconTheme: const IconThemeData(color: Colors.white),
-        actions: [
-          IconButton(
-            icon: Icon(
-              globalFlashEnabled ? Icons.flash_on : Icons.flash_off,
-              color: Colors.white,
-            ),
-            onPressed: () async {
-              try {
-                await _scannerController.toggleTorch();
-                if (mounted) {
-                  setState(() {
-                    globalFlashEnabled = !globalFlashEnabled;
-                  });
-                }
-              } catch (e) {
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Kamera belum siap, tunggu sebentar.'),
-                      behavior: SnackBarBehavior.floating,
-                      backgroundColor: Colors.orange,
-                    ),
-                  );
-                }
-              }
-            },
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) _scannerController.stop();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text(
+            'Scan Kedatangan',
+            style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white),
           ),
-        ],
-      ),
-      body: Stack(
-        children: [
-          MobileScanner(
-            controller: _scannerController,
-            onDetect: (capture) {
-              if (_isScanned) return;
-              final barcodes = capture.barcodes;
-              if (barcodes.isNotEmpty) {
-                final barcode = barcodes.first;
-                if (barcode.rawValue != null) {
-                  setState(() => _isScanned = true);
-                  fetchLabelbox(barcode.rawValue!);
-                }
-              }
-            },
-          ),
-
-          // Scan frame overlay
-          _ScanOverlay(),
-
-          // Loading overlay
-          if (_isLoading)
-            Container(
-              color: Colors.black54,
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const CircularProgressIndicator(
-                      color: Colors.white,
-                      strokeWidth: 3,
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      'Mengambil data...',
-                      style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.9),
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
+          centerTitle: true,
+          backgroundColor: AppColors.arrival,
+          elevation: 0,
+          iconTheme: const IconThemeData(color: Colors.white),
+          actions: [
+            IconButton(
+              icon: Icon(
+                globalFlashEnabled ? Icons.flash_on : Icons.flash_off,
+                color: Colors.white,
+              ),
+              onPressed: () async {
+                try {
+                  await _scannerController.toggleTorch();
+                  if (mounted) {
+                    setState(() {
+                      globalFlashEnabled = !globalFlashEnabled;
+                    });
+                  }
+                } catch (e) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Kamera belum siap, tunggu sebentar.'),
+                        behavior: SnackBarBehavior.floating,
+                        backgroundColor: Colors.orange,
                       ),
-                    ),
-                  ],
+                    );
+                  }
+                }
+              },
+            ),
+          ],
+        ),
+        body: Stack(
+          children: [
+            MobileScanner(
+              controller: _scannerController,
+              onDetect: (capture) {
+                if (_isScanned) return;
+                final barcodes = capture.barcodes;
+                if (barcodes.isNotEmpty) {
+                  final barcode = barcodes.first;
+                  if (barcode.rawValue != null) {
+                    setState(() => _isScanned = true);
+                    fetchLabelbox(barcode.rawValue!);
+                  }
+                }
+              },
+            ),
+
+            // Scan frame overlay
+            _ScanOverlay(),
+
+            // Loading overlay
+            if (_isLoading)
+              Container(
+                color: Colors.black54,
+                child: Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const CircularProgressIndicator(
+                        color: Colors.white,
+                        strokeWidth: 3,
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        'Mengambil data...',
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.9),
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }

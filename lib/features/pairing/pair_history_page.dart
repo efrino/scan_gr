@@ -16,6 +16,8 @@ class PairHistoryPage extends StatefulWidget {
 }
 
 class _PairHistoryPageState extends State<PairHistoryPage> {
+  static final _firstDate = DateTime(2020);
+
   DateTime _date = DateUtils.dateOnly(DateTime.now());
   TagFifoResult? _result;
 
@@ -46,7 +48,7 @@ class _PairHistoryPageState extends State<PairHistoryPage> {
     final picked = await showDatePicker(
       context: context,
       initialDate: _date,
-      firstDate: DateTime(2026),
+      firstDate: _firstDate,
       lastDate: DateTime.now(),
     );
     if (picked != null) _setDate(picked);

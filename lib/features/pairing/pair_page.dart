@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/services/api_client.dart';
 import '../../core/services/tag_fifo_service.dart';
@@ -17,7 +18,8 @@ class PairPage extends StatefulWidget {
 
   /// Pengganti kamera untuk test.
   @visibleForTesting
-  final Widget Function(void Function(String code) onCode)? cameraBuilder;
+  final Widget Function(void Function(List<String> codes) onCodes)?
+  cameraBuilder;
 
   @visibleForTesting
   final DateTime Function() clock;
@@ -61,6 +63,16 @@ class _PairPageState extends State<PairPage> {
     super.dispose();
   }
 
+  /// Satu gambar kamera bisa memuat label box dan TAG sekaligus: yang dipakai
+  /// adalah yang sedang ditunggu.
+  void _onCodes(List<String> codes) {
+    final wantTag = _step == _Step.tag;
+    final code =
+        codes.where((c) => TagFifoService.isTag(c) == wantTag).firstOrNull ??
+        codes.firstOrNull;
+    if (code != null) _onCode(code);
+  }
+
   void _onCode(String code) {
     if (!mounted || code.trim().isEmpty) return;
     final now = widget.clock();
@@ -77,11 +89,7 @@ class _PairPageState extends State<PairPage> {
       return;
     }
     if (!isNew) {
-      _flashHint(
-        isTag
-            ? 'TAG ini sudah discan. Arahkan ke TAG lain'
-            : 'Sudah discan. Arahkan ke label box lain',
-      );
+      _flashHint('Baru saja discan. Jauhkan kamera untuk scan ulang');
       return;
     }
     _guard.remember(code, now);
@@ -123,20 +131,20 @@ class _PairPageState extends State<PairPage> {
     if (mounted) setState(() => _busy = false);
   }
 
-  Future<void> _pair(String tag, {bool isRetry = false}) async {
+  Future<void> _pair(String tag) async {
     setState(() => _busy = _waitingServer = true);
     try {
       final result = await TagFifoService.pair(_labelCode, tag);
       if (!mounted) return;
       setState(() => _waitingServer = false);
 
-      // Percobaan sebelumnya bisa saja sudah tercatat walau jawabannya hilang.
-      if (result.isPaired || (isRetry && result.isAlreadyPaired)) {
+      if (result.isPaired || await _recordedEarlier(result)) {
+        if (!mounted) return;
         await _showSuccess(result);
         _reset(done: true);
       } else {
         final action = await _showError(result, tag: tag);
-        if (action == _ErrorAction.retry) return _pair(tag, isRetry: true);
+        if (action == _ErrorAction.retry) return _pair(tag);
         final sameLabelStillUsable =
             result.code == 'MISMATCH' || result.canRetry;
         if (action == _ErrorAction.changeLabel || !sameLabelStillUsable) {
@@ -147,6 +155,15 @@ class _PairPageState extends State<PairPage> {
       return;
     }
     if (mounted) setState(() => _busy = false);
+  }
+
+  /// Langkah 1 memastikan label box ini belum kawin, jadi bila kini tercatat
+  /// atas nama akun ini, itu kiriman kita yang jawabannya hilang di jaringan.
+  Future<bool> _recordedEarlier(TagFifoResult result) async {
+    if (!result.isAlreadyPaired) return false;
+    final prefs = await SharedPreferences.getInstance();
+    final nik = prefs.getString('nik')?.trim() ?? '';
+    return nik.isNotEmpty && nik == result.text('paired_by');
   }
 
   void _reset({bool done = false}) {
@@ -184,9 +201,21 @@ class _PairPageState extends State<PairPage> {
       ),
     );
     if (action == _ErrorAction.openArrival && mounted) {
+      await _releaseCamera();
+      if (!mounted) return action;
       Navigator.pushReplacementNamed(context, '/scan');
     }
     return action;
+  }
+
+  /// Halaman lama masih hidup selama animasi pindah halaman. Kamera dilepas
+  /// lebih dulu, kalau tidak halaman kamera berikutnya gagal membukanya.
+  Future<void> _releaseCamera() async {
+    try {
+      await _camera?.stop();
+    } catch (e) {
+      debugPrint('[PairPage] stop kamera gagal: $e');
+    }
   }
 
   Future<void> _toggleTorch() async {
@@ -200,32 +229,37 @@ class _PairPageState extends State<PairPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.white,
-      appBar: AppBar(
-        title: const Text(
-          'Scan Pengawinan',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-        backgroundColor: AppColors.pairing,
-        foregroundColor: Colors.white,
-        centerTitle: true,
-        actions: [
-          IconButton(
-            tooltip: 'Lampu',
-            icon: Icon(globalFlashEnabled ? Icons.flash_on : Icons.flash_off),
-            onPressed: _toggleTorch,
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) _releaseCamera();
+      },
+      child: Scaffold(
+        backgroundColor: Colors.white,
+        appBar: AppBar(
+          title: const Text(
+            'Scan Pengawinan',
+            style: TextStyle(fontWeight: FontWeight.bold),
           ),
-        ],
-      ),
-      body: SafeArea(
-        top: false,
-        child: Column(
-          children: [
-            _Instruction(step: _step),
-            Expanded(flex: 5, child: _buildCamera()),
-            Expanded(flex: 4, child: _buildPanel()),
+          backgroundColor: AppColors.pairing,
+          foregroundColor: Colors.white,
+          centerTitle: true,
+          actions: [
+            IconButton(
+              tooltip: 'Lampu',
+              icon: Icon(globalFlashEnabled ? Icons.flash_on : Icons.flash_off),
+              onPressed: _toggleTorch,
+            ),
           ],
+        ),
+        body: SafeArea(
+          top: false,
+          child: Column(
+            children: [
+              _Instruction(step: _step),
+              Expanded(flex: 5, child: _buildCamera()),
+              Expanded(flex: 4, child: _buildPanel()),
+            ],
+          ),
         ),
       ),
     );
@@ -239,13 +273,13 @@ class _PairPageState extends State<PairPage> {
     return Stack(
       fit: StackFit.expand,
       children: [
-        widget.cameraBuilder?.call(_onCode) ??
+        widget.cameraBuilder?.call(_onCodes) ??
             MobileScanner(
               controller: _camera,
-              onDetect: (capture) {
-                final code = capture.barcodes.firstOrNull?.rawValue;
-                if (code != null) _onCode(code);
-              },
+              onDetect: (capture) => _onCodes([
+                for (final b in capture.barcodes)
+                  if (b.rawValue?.trim().isNotEmpty ?? false) b.rawValue!,
+              ]),
               errorBuilder: (_, _) => const _CameraError(),
             ),
         IgnorePointer(
@@ -539,32 +573,35 @@ class _SuccessDialogState extends State<_SuccessDialog> {
   Widget build(BuildContext context) {
     final r = widget.result;
     final lokasi = r.text('lokasi');
-    return _ResultDialog(
-      color: Colors.green.shade700,
-      icon: Icons.check_rounded,
-      title: 'Berhasil dikawinkan',
-      children: [
-        Text(
-          r.text('material'),
-          textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-        ),
-        if (lokasi.isNotEmpty) ...[
-          const SizedBox(height: 16),
-          const Text('Simpan di', style: TextStyle(fontSize: 14)),
+    return PopScope(
+      onPopInvokedWithResult: (_, _) => _timer.cancel(),
+      child: _ResultDialog(
+        color: Colors.green.shade700,
+        icon: Icons.check_rounded,
+        title: 'Berhasil dikawinkan',
+        children: [
           Text(
-            lokasi,
+            r.text('material'),
             textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          ),
+          if (lokasi.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            const Text('Simpan di', style: TextStyle(fontSize: 14)),
+            Text(
+              lokasi,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+            ),
+          ],
+          const SizedBox(height: 20),
+          _DialogButton(
+            label: 'Lanjut',
+            color: Colors.green.shade700,
+            onPressed: () => Navigator.pop(context),
           ),
         ],
-        const SizedBox(height: 20),
-        _DialogButton(
-          label: 'Lanjut',
-          color: Colors.green.shade700,
-          onPressed: () => Navigator.pop(context),
-        ),
-      ],
+      ),
     );
   }
 }
@@ -787,7 +824,7 @@ class _CameraError extends StatelessWidget {
         child: Padding(
           padding: EdgeInsets.all(40),
           child: Text(
-            'Kamera tidak bisa dibuka. Izinkan akses kamera untuk GR Scanner di Setelan HP.',
+            'Kamera tidak bisa dibuka. Izinkan akses kamera untuk GR Scanner di Setelan HP, lalu buka lagi menu ini.',
             textAlign: TextAlign.center,
             style: TextStyle(color: Colors.white, fontSize: 16),
           ),
