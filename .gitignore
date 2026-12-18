@@ -46,6 +46,7 @@ app.*.map.json
 
 # claude ai
 *.claude
+*UDE.MD
 
 
 
