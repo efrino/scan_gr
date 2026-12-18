@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'core/services/api_client.dart';
 import 'core/services/notification_service.dart';
@@ -9,6 +10,8 @@ import 'features/history/history_page.dart';
 import 'features/update/update_gate.dart';
 
 void main() {
+  // Log memuat token & data user, jadi dimatikan di build release.
+  if (kReleaseMode) debugPrint = (String? message, {int? wrapWidth}) {};
   WidgetsFlutterBinding.ensureInitialized();
   // Tidak ditunggu: app tampil dulu, push siap menyusul.
   NotificationService.init();
