@@ -19,7 +19,7 @@ void main() {
     expect(info(local: server).downloadUrls, [
       github,
       server,
-      'http://192.168.10.55/portal-supplier/public/apk/scan_gr-1.0.1.apk',
+      'http://192.168.10.157/portal-supplier/public/apk/scan_gr-1.0.1.apk',
     ]);
   });
 

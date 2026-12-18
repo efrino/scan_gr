@@ -2,6 +2,6 @@
 <network-security-config>
     <!-- HTTP (cleartext) hanya diizinkan ke server lokal fallback. -->
     <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">192.168.10.55</domain>
+        <domain includeSubdomains="false">192.168.10.157</domain>
     </domain-config>
 </network-security-config>
