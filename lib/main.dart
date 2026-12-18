@@ -5,6 +5,8 @@ import 'core/services/notification_service.dart';
 import 'features/splash/splash_screen.dart';
 import 'features/auth/login_page.dart';
 import 'features/home/home_page.dart';
+import 'features/pairing/pair_history_page.dart';
+import 'features/pairing/pair_page.dart';
 import 'features/scan/scan_page.dart';
 import 'features/history/history_page.dart';
 import 'features/update/update_gate.dart';
@@ -41,6 +43,8 @@ class MyApp extends StatelessWidget {
         '/home': (context) => const HomePage(),
         '/scan': (context) => const ScanPage(),
         '/history': (context) => const HistoryPage(),
+        '/pair': (context) => const PairPage(),
+        '/pair-history': (context) => const PairHistoryPage(),
       },
     );
   }

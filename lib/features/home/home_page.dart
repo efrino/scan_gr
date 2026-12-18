@@ -5,7 +5,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/constants/api_constants.dart';
 import '../../core/services/api_client.dart';
 import '../../core/services/pending_scan_service.dart';
+import '../../core/services/tag_fifo_service.dart';
+import '../../shared/app_colors.dart';
 import '../../shared/widgets/app_drawer.dart';
+import 'scan_choice_card.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -22,6 +25,9 @@ class _HomePageState extends State<HomePage> {
   bool _syncing = false;
   List<Map<String, dynamic>> _pendingItems = [];
   String _appVersion = '';
+
+  /// Null bila belum diketahui (belum dimuat, offline, atau fitur belum aktif).
+  int? _pairedToday;
 
   // Sesi scan terakhir (hasil pengelompokan)
   List<Map<String, dynamic>> _lastSession = [];
@@ -47,8 +53,33 @@ class _HomePageState extends State<HomePage> {
     final prefs = await SharedPreferences.getInstance();
     _username = prefs.getString('username') ?? 'User';
     _nik = prefs.getString('nik') ?? prefs.getString('email') ?? '';
+    _fetchPairedToday();
     await _syncPending();
     await _fetchLastSession();
+  }
+
+  Future<void> _fetchPairedToday() async {
+    try {
+      final result = await TagFifoService.history(DateTime.now());
+      if (mounted && result.code == 'OK') {
+        setState(() => _pairedToday = result.items.length);
+      }
+    } on UnauthorizedException {
+      return;
+    }
+  }
+
+  Future<void> _refresh() async {
+    _fetchPairedToday();
+    await _fetchLastSession();
+  }
+
+  Future<void> _open(String route) async {
+    await Navigator.pushNamed(context, route);
+    if (!mounted) return;
+    _fetchPairedToday();
+    await _syncPending();
+    if (mounted) _fetchLastSession();
   }
 
   @override
@@ -296,7 +327,7 @@ class _HomePageState extends State<HomePage> {
       ),
       drawer: const AppDrawer(),
       body: RefreshIndicator(
-        onRefresh: _fetchLastSession,
+        onRefresh: _refresh,
         child: SingleChildScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.all(20),
@@ -305,7 +336,7 @@ class _HomePageState extends State<HomePage> {
             children: [
               // Greeting
               Text(
-                'Halo, $_username 👋',
+                'Mau scan apa?',
                 style: const TextStyle(
                   fontSize: 24,
                   fontWeight: FontWeight.bold,
@@ -314,11 +345,35 @@ class _HomePageState extends State<HomePage> {
               ),
               const SizedBox(height: 4),
               Text(
-                'Selamat datang di Sistem Scan DN'
+                'Halo, $_username'
                 '${_appVersion.isEmpty ? '' : ' · $_appVersion'}',
                 style: const TextStyle(fontSize: 14, color: Colors.black54),
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 16),
+
+              ScanChoiceCard(
+                title: 'Scan Kedatangan',
+                description: 'Barang baru datang dari supplier.',
+                targets: const [(Icons.inventory_2_rounded, 'Label Box')],
+                color: AppColors.arrival,
+                onTap: () => _open('/scan'),
+              ),
+              const SizedBox(height: 14),
+              ScanChoiceCard(
+                title: 'Scan Pengawinan',
+                description: 'Kawinkan label box dengan TAG FIFO.',
+                targets: const [
+                  (Icons.inventory_2_rounded, 'Label Box'),
+                  (Icons.sell_rounded, 'TAG FIFO'),
+                ],
+                color: AppColors.pairing,
+                footer: _pairedToday == null || _pairedToday == 0
+                    ? null
+                    : '$_pairedToday label box dikawinkan hari ini',
+                onTap: () => _open('/pair'),
+              ),
+
+              const SizedBox(height: 28),
 
               // Banner pending offline
               if (_pendingCount > 0) ...[
@@ -330,32 +385,21 @@ class _HomePageState extends State<HomePage> {
                     if (mounted) _fetchLastSession();
                   },
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 24),
               ],
-
-              // SCAN button
-              _ScanButton(
-                onTap: () async {
-                  await Navigator.pushNamed(context, '/scan');
-                  if (mounted) {
-                    await _syncPending();
-                    _fetchLastSession();
-                  }
-                },
-              ),
-
-              const SizedBox(height: 32),
 
               // Scan terakhir section
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text(
-                    'Scan Terakhir',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.black87,
+                  const Expanded(
+                    child: Text(
+                      'Kedatangan Terakhir',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.black87,
+                      ),
                     ),
                   ),
                   TextButton(
@@ -698,64 +742,6 @@ class _PendingBanner extends StatelessWidget {
             ),
           ],
         ],
-      ),
-    );
-  }
-}
-
-// ─── Scan Button ──────────────────────────────────────────────────────────────
-
-class _ScanButton extends StatelessWidget {
-  final VoidCallback onTap;
-  const _ScanButton({required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(20),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.blue.withValues(alpha: 0.3),
-            blurRadius: 15,
-            offset: const Offset(0, 8),
-          ),
-        ],
-      ),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(20),
-          onTap: onTap,
-          child: Ink(
-            height: 150,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(20),
-              gradient: const LinearGradient(
-                colors: [Colors.red, Colors.blue],
-                stops: [0.33, 1.0],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
-            ),
-            child: const Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Icons.qr_code_scanner, color: Colors.white, size: 40),
-                SizedBox(width: 16),
-                Text(
-                  'SCAN',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 28,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: 1.5,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
       ),
     );
   }
