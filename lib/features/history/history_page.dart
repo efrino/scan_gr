@@ -185,6 +185,8 @@ class _HistoryPageState extends State<HistoryPage> {
   }
 
   Future<void> _selectDateRange() async {
+    // Kalau kolom cari masih fokus, keyboard muncul lagi setelah pemilih ditutup.
+    FocusManager.instance.primaryFocus?.unfocus();
     final picked = await showDateRangePicker(
       context: context,
       firstDate: DateTime(2020),
@@ -248,6 +250,8 @@ class _HistoryPageState extends State<HistoryPage> {
                     child: TextField(
                       controller: _searchController,
                       onChanged: (val) => setState(() => _searchQuery = val),
+                      onTapOutside: (_) =>
+                          FocusManager.instance.primaryFocus?.unfocus(),
                       style: const TextStyle(fontSize: 16),
                       decoration: InputDecoration(
                         hintText: 'Cari part, PO, DN',

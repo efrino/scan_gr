@@ -14,6 +14,7 @@ import '../../shared/app_colors.dart';
 import '../../shared/format.dart';
 import '../../shared/widgets/camera_overlay.dart';
 import '../../shared/widgets/result_panel.dart';
+import '../../shared/route_observer.dart';
 import '../pairing/pair_guard.dart';
 
 // State global untuk menyimpan kondisi flash agar persisten antar halaman
@@ -74,7 +75,7 @@ class _Outcome {
   String get qty => text('quantity').isEmpty ? '' : formatQty(text('quantity'));
 }
 
-class _ScanPageState extends State<ScanPage> {
+class _ScanPageState extends State<ScanPage> with RouteAware {
   final _guard = PairGuard();
   MobileScannerController? _camera;
 
@@ -101,6 +102,7 @@ class _ScanPageState extends State<ScanPage> {
       _camera = MobileScannerController(torchEnabled: globalFlashEnabled);
     }
     PendingScanService.changes.addListener(_loadPending);
+    PendingScanService.lastSent.addListener(_onSentLater);
     _loadPending();
   }
 
@@ -109,7 +111,9 @@ class _ScanPageState extends State<ScanPage> {
     super.didChangeDependencies();
     if (_argsRead) return;
     _argsRead = true;
-    final args = ModalRoute.of(context)?.settings.arguments;
+    final route = ModalRoute.of(context);
+    if (route != null) appRouteObserver.subscribe(this, route);
+    final args = route?.settings.arguments;
     if (args is ScanPageArgs) {
       _count = args.todayCount ?? 0;
       _countIsToday = args.todayCount != null;
@@ -119,8 +123,10 @@ class _ScanPageState extends State<ScanPage> {
 
   @override
   void dispose() {
+    appRouteObserver.unsubscribe(this);
     _hintTimer?.cancel();
     PendingScanService.changes.removeListener(_loadPending);
+    PendingScanService.lastSent.removeListener(_onSentLater);
     _camera?.dispose();
     super.dispose();
   }
@@ -128,6 +134,19 @@ class _ScanPageState extends State<ScanPage> {
   Future<void> _loadPending() async {
     final n = await PendingScanService.count();
     if (mounted) setState(() => _pending = n);
+  }
+
+  /// Scan yang tadi "Tersimpan di HP" ternyata terkirim di latar belakang.
+  void _onSentLater() {
+    final o = _outcome;
+    if (!mounted || o?.status != _Status.saved) return;
+    if (o!.barcode != PendingScanService.lastSent.value) return;
+    final done = _Outcome(_Status.success, o.barcode, data: o.data);
+    setState(() {
+      _outcome = done;
+      _count++;
+      _lastScan = '${done.part} · ${formatHm(done.at)}';
+    });
   }
 
   // ── Kamera ──────────────────────────────────────────────────────────────
@@ -212,18 +231,36 @@ class _ScanPageState extends State<ScanPage> {
     }
   }
 
-  Future<void> _openHistory() async {
-    await _releaseCamera();
-    if (!mounted) return;
-    await Navigator.pushNamed(context, '/history');
-    if (!mounted) return;
+  /// Halaman ditinggalkan: kamera dilepas sekarang juga. Kalau menunggu
+  /// dispose() (setelah animasi pindah), pelepasannya ikut mematikan kamera
+  /// halaman scan berikutnya yang sudah menyala.
+  Future<void> _disposeCamera() async {
+    final camera = _camera;
+    if (camera == null) return;
+    _camera = null;
+    if (mounted) setState(() {});
+    await WidgetsBinding.instance.endOfFrame;
     try {
-      await _camera?.start();
+      await camera.dispose();
     } catch (e) {
-      debugPrint('[ScanPage] start kamera gagal: $e');
+      debugPrint('[ScanPage] lepas kamera gagal: $e');
     }
-    _loadPending();
   }
+
+  // Halaman lain menutupi halaman ini (mis. Riwayat dari "Lihat"): kamera
+  // dilepas, dan baru dinyalakan lagi saat halaman ini kembali di depan.
+  @override
+  void didPushNext() => _releaseCamera();
+
+  @override
+  void didPopNext() {
+    _loadPending();
+    _camera?.start().catchError((Object e) {
+      debugPrint('[ScanPage] start kamera gagal: $e');
+    });
+  }
+
+  Future<void> _openHistory() => Navigator.pushNamed(context, '/history');
 
   Future<void> _toggleTorch() async {
     try {
@@ -536,7 +573,7 @@ class _ScanPageState extends State<ScanPage> {
   Widget build(BuildContext context) {
     return PopScope(
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop) _releaseCamera();
+        if (didPop) _disposeCamera();
       },
       child: Scaffold(
         backgroundColor: AppColors.camera,
@@ -582,8 +619,10 @@ class _ScanPageState extends State<ScanPage> {
     if (builder != null) {
       return Stack(fit: StackFit.expand, children: [builder(_onCodes), overlay]);
     }
+    final camera = _camera;
+    if (camera == null) return const ColoredBox(color: AppColors.camera);
     return MobileScanner(
-      controller: _camera,
+      controller: camera,
       onDetect: (capture) => _onCodes([
         for (final b in capture.barcodes)
           if (b.rawValue?.trim().isNotEmpty ?? false) b.rawValue!,

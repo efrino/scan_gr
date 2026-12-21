@@ -56,6 +56,14 @@ class _LoginPageState extends State<LoginPage> {
     super.dispose();
   }
 
+  void _clearError(String _) {
+    if (_errorMsg == null && !_credentialError) return;
+    setState(() {
+      _errorMsg = null;
+      _credentialError = false;
+    });
+  }
+
   Future<void> handleLogin() async {
     final email = emailController.text.trim();
     final password = passwordController.text.trim();
@@ -267,6 +275,7 @@ class _LoginPageState extends State<LoginPage> {
                             keyboardType: TextInputType.emailAddress,
                             textInputAction: TextInputAction.next,
                             autofillHints: const [AutofillHints.email],
+                            onChanged: _clearError,
                             style: const TextStyle(fontSize: 16),
                             decoration: const InputDecoration(
                               prefixIcon: Icon(Icons.mail_outline_rounded),
@@ -279,6 +288,7 @@ class _LoginPageState extends State<LoginPage> {
                             obscureText: obscure,
                             textInputAction: TextInputAction.done,
                             autofillHints: const [AutofillHints.password],
+                            onChanged: _clearError,
                             onSubmitted: (_) => handleLogin(),
                             style: const TextStyle(fontSize: 16),
                             decoration: InputDecoration(

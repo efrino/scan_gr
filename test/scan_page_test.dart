@@ -153,6 +153,31 @@ void main() {
     expect(await PendingScanService.contains(id), isTrue);
   });
 
+  testWidgets('server lambat: tersimpan dulu, lalu berhasil saat terkirim', (
+    t,
+  ) async {
+    await open(t, (req) {
+      if (req.url.path.endsWith('get-labelbox')) return okServer(req);
+      throw StateError('dijawab lewat delayed di bawah');
+    });
+    ApiClient.client = MockClient((req) async {
+      calls.add(req);
+      if (req.method == 'GET') return okServer(req);
+      await Future.delayed(const Duration(seconds: 15));
+      return okServer(req);
+    });
+    scan(id);
+    await t.pump(const Duration(seconds: 13));
+    await t.pump();
+    expect(find.text('Tersimpan di HP'), findsOneWidget);
+    expect(await PendingScanService.contains(id), isTrue);
+
+    await t.pump(const Duration(seconds: 3));
+    await t.pumpAndSettle();
+    expect(find.text('Berhasil discan'), findsOneWidget);
+    expect(await PendingScanService.contains(id), isFalse);
+  });
+
   testWidgets('TAG FIFO discan di sini: petunjuk saja, tanpa ke server', (
     t,
   ) async {

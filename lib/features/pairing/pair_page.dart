@@ -217,20 +217,26 @@ class _PairPageState extends State<PairPage> {
     );
     if (mounted) setState(() => _stopped = false);
     if (action == _ErrorAction.openArrival && mounted) {
-      await _releaseCamera();
+      await _disposeCamera();
       if (!mounted) return action;
       Navigator.pushReplacementNamed(context, '/scan');
     }
     return action;
   }
 
-  /// Halaman lama masih hidup selama animasi pindah halaman. Kamera dilepas
-  /// lebih dulu, kalau tidak halaman kamera berikutnya gagal membukanya.
-  Future<void> _releaseCamera() async {
+  /// Halaman lama masih hidup selama animasi pindah halaman, dan dispose()-nya
+  /// baru jalan sesudahnya. Kamera dilepas sekarang juga; kalau menunggu,
+  /// pelepasannya ikut mematikan kamera halaman scan berikutnya.
+  Future<void> _disposeCamera() async {
+    final camera = _camera;
+    if (camera == null) return;
+    _camera = null;
+    if (mounted) setState(() {});
+    await WidgetsBinding.instance.endOfFrame;
     try {
-      await _camera?.stop();
+      await camera.dispose();
     } catch (e) {
-      debugPrint('[PairPage] stop kamera gagal: $e');
+      debugPrint('[PairPage] lepas kamera gagal: $e');
     }
   }
 
@@ -247,7 +253,7 @@ class _PairPageState extends State<PairPage> {
   Widget build(BuildContext context) {
     return PopScope(
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop) _releaseCamera();
+        if (didPop) _disposeCamera();
       },
       child: Scaffold(
         backgroundColor: AppColors.camera,
@@ -351,8 +357,10 @@ class _PairPageState extends State<PairPage> {
     if (builder != null) {
       return Stack(fit: StackFit.expand, children: [builder(_onCodes), overlay]);
     }
+    final camera = _camera;
+    if (camera == null) return const ColoredBox(color: AppColors.camera);
     return MobileScanner(
-      controller: _camera,
+      controller: camera,
       onDetect: (capture) => _onCodes([
         for (final b in capture.barcodes)
           if (b.rawValue?.trim().isNotEmpty ?? false) b.rawValue!,

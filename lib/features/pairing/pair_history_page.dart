@@ -144,7 +144,12 @@ class _PairHistoryPageState extends State<PairHistoryPage> {
         onRetry: _load,
       );
     }
-    final items = result.items;
+    final items = [...result.items]
+      ..sort((a, b) {
+        final ta = parseDate(a['paired_at']), tb = parseDate(b['paired_at']);
+        if (ta == null || tb == null) return 0;
+        return tb.compareTo(ta);
+      });
     if (items.isEmpty) {
       return const StateMessage(
         icon: Icons.link_off_rounded,

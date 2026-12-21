@@ -26,6 +26,9 @@ class PendingScanService {
   /// ikut diperbarui saat sync berjalan di latar belakang.
   static final ValueNotifier<int> changes = ValueNotifier(0);
 
+  /// Barcode terakhir yang selesai terkirim dari antrean (latar belakang/sync).
+  static final ValueNotifier<String?> lastSent = ValueNotifier(null);
+
   /// Barcode yang POST-nya masih berjalan (mis. dilanjutkan di latar belakang
   /// oleh ScanPage). Dilewati syncAll agar tidak terkirim dua kali.
   static final Set<String> _inFlight = {};
@@ -116,6 +119,7 @@ class PendingScanService {
       if (isDone(resp.body)) {
         debugPrint('[PendingScanService] latar belakang ✓ barcode=$barcode → hapus dari cache');
         await remove(barcode);
+        lastSent.value = barcode;
       } else {
         debugPrint('[PendingScanService] latar belakang ✗ barcode=$barcode tetap di cache');
       }
@@ -140,8 +144,14 @@ class PendingScanService {
     }
   }
 
-  /// Sync otomatis berkala selama aplikasi di depan. Aman dipanggil berulang.
+  /// Halaman yang sedang memakai sync otomatis. Beranda baru bisa dibuat
+  /// sebelum Beranda lama dibuang, jadi timer baru berhenti saat tak ada lagi.
+  static int _autoUsers = 0;
+
+  /// Sync otomatis berkala selama aplikasi di depan. Pasangkan dengan
+  /// [stopAutoSync] di dispose.
   static void startAutoSync() {
+    _autoUsers++;
     _autoTimer ??= Timer.periodic(autoSyncInterval, (_) async {
       // Tanpa sesi, POST pasti 401 dan memaksa buka halaman login berulang.
       final prefs = await SharedPreferences.getInstance();
@@ -151,6 +161,8 @@ class PendingScanService {
   }
 
   static void stopAutoSync() {
+    if (_autoUsers > 0) _autoUsers--;
+    if (_autoUsers > 0) return;
     _autoTimer?.cancel();
     _autoTimer = null;
   }
@@ -244,6 +256,7 @@ class PendingScanService {
           if (isDone(postResp.body)) {
             debugPrint('[PendingScanService]   ✓ berhasil/duplikat sync barcode=$barcode → hapus dari cache');
             await remove(barcode);
+            lastSent.value = barcode;
             synced++;
           } else {
             debugPrint('[PendingScanService]   ✗ server tolak (SAP error) barcode=$barcode, tetap di cache');

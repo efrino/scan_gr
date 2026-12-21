@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'core/services/api_client.dart';
 import 'core/services/notification_service.dart';
 import 'features/splash/splash_screen.dart';
@@ -11,6 +12,7 @@ import 'features/scan/scan_page.dart';
 import 'features/history/history_page.dart';
 import 'features/update/update_gate.dart';
 import 'shared/app_theme.dart';
+import 'shared/route_observer.dart';
 
 void main() {
   // Log memuat token & data user, jadi dimatikan di build release.
@@ -29,7 +31,12 @@ class MyApp extends StatelessWidget {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'GR Scanner',
+      // Pemilih tanggal, tooltip, dll. berbahasa Indonesia.
+      locale: const Locale('id'),
+      supportedLocales: const [Locale('id')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
       navigatorKey: ApiClient.navigatorKey, // ← wajib agar redirect 401 bekerja
+      navigatorObservers: [appRouteObserver],
       theme: buildAppTheme(),
       // Cek versi & ajakan update di atas semua halaman.
       builder: (context, child) =>

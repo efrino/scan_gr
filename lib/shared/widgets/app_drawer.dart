@@ -250,7 +250,15 @@ class _MenuItem extends StatelessWidget {
       selected: isSelected,
       onTap: () {
         Navigator.pop(context); // close drawer
-        if (!isSelected) Navigator.pushReplacementNamed(context, route);
+        if (isSelected) return;
+        // Selalu satu Beranda di dasar tumpukan; halaman lain di atasnya.
+        // pushReplacement dulu menumpuk Beranda ganda dan halaman scan lama.
+        final nav = Navigator.of(context);
+        if (route == '/home') {
+          nav.pushNamedAndRemoveUntil('/home', (_) => false);
+        } else {
+          nav.pushNamedAndRemoveUntil(route, ModalRoute.withName('/home'));
+        }
       },
     );
   }
