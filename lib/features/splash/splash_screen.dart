@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../shared/app_colors.dart';
+
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
 
@@ -11,23 +13,14 @@ class SplashScreen extends StatefulWidget {
 class _SplashScreenState extends State<SplashScreen>
     with SingleTickerProviderStateMixin {
   late final AnimationController _ctrl;
-  late final Animation<double> _fade;
-  late final Animation<Offset> _slide;
 
   @override
   void initState() {
     super.initState();
     _ctrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 900),
-    );
-    _fade = CurvedAnimation(parent: _ctrl, curve: Curves.easeOut);
-    _slide = Tween<Offset>(
-      begin: const Offset(0, 0.12),
-      end: Offset.zero,
-    ).animate(CurvedAnimation(parent: _ctrl, curve: Curves.easeOut));
-
-    _ctrl.forward();
+      duration: const Duration(milliseconds: 700),
+    )..forward();
     _checkSession();
   }
 
@@ -50,143 +43,80 @@ class _SplashScreenState extends State<SplashScreen>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) _ctrl.value = 1;
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: Container(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            colors: [Color(0xFF0D1B3E), Color(0xFF1A3A6B), Color(0xFF0D1B3E)],
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-          ),
-        ),
-        child: SafeArea(
-          child: Column(
-            children: [
-              // ── Top: logo banner ───────────────────────────────────────────
-              Expanded(
-                flex: 5,
-                child: FadeTransition(
-                  opacity: _fade,
-                  child: SlideTransition(
-                    position: _slide,
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        // Company banner
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 32),
-                          child: Image.asset(
-                            'assets/images/banner.png',
-                            fit: BoxFit.contain,
-                          ),
-                        ),
-                        const SizedBox(height: 24),
-
-                        // Slogan
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 40),
-                          child: Image.asset(
-                            'assets/images/slogan.png',
-                            fit: BoxFit.contain,
-                          ),
-                        ),
-                      ],
-                    ),
+      backgroundColor: AppColors.navy,
+      body: SafeArea(
+        child: FadeTransition(
+          opacity: CurvedAnimation(parent: _ctrl, curve: Curves.easeOut),
+          child: SizedBox(
+            width: double.infinity,
+            child: Column(
+              children: [
+                const Spacer(),
+                Container(
+                  width: 104,
+                  height: 104,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(26),
+                  ),
+                  child: Image.asset(
+                    'assets/images/ico.png',
+                    semanticLabel: 'Logo New Armada',
                   ),
                 ),
-              ),
-
-              // ── Middle: app title ──────────────────────────────────────────
-              FadeTransition(
-                opacity: _fade,
-                child: Column(
-                  children: [
-                    Container(
-                      margin: const EdgeInsets.symmetric(horizontal: 32),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 20,
-                        vertical: 10,
-                      ),
-                      decoration: BoxDecoration(
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.2),
-                        ),
-                        borderRadius: BorderRadius.circular(12),
-                        color: Colors.white.withValues(alpha: 0.07),
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(
-                            Icons.qr_code_scanner_rounded,
-                            color: Colors.amber.shade400,
-                            size: 22,
-                          ),
-                          const SizedBox(width: 10),
-                          const Text(
-                            'GR SCANNER',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 20,
-                              fontWeight: FontWeight.bold,
-                              letterSpacing: 3,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      'Goods Receipt · Scanning Process',
-                      style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.5),
-                        fontSize: 11,
-                        letterSpacing: 1.2,
-                      ),
-                    ),
-                  ],
+                const SizedBox(height: 20),
+                const Text(
+                  'GR Scanner',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 30,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
-              ),
-
-              const Spacer(flex: 1),
-
-              // ── Bottom: safety badge + loading ────────────────────────────
-              FadeTransition(
-                opacity: _fade,
-                child: Column(
+                const SizedBox(height: 6),
+                const Text(
+                  'Goods Receipt · Scanning Process',
+                  style: TextStyle(color: AppColors.onNavyMuted, fontSize: 15),
+                ),
+                const Spacer(),
+                const Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 48),
-                      child: Image.asset(
-                        'assets/images/safety.png',
-                        fit: BoxFit.contain,
-                        height: 56,
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-                    SizedBox(
-                      width: 24,
-                      height: 24,
+                    SizedBox.square(
+                      dimension: 22,
                       child: CircularProgressIndicator(
-                        strokeWidth: 2.5,
-                        color: Colors.amber.shade400,
+                        color: Colors.white,
+                        backgroundColor: Color(0x33FFFFFF),
+                        strokeWidth: 3,
                       ),
                     ),
-                    const SizedBox(height: 10),
+                    SizedBox(width: 10),
                     Text(
-                      'Memuat...',
+                      'Memuat…',
                       style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.4),
-                        fontSize: 11,
-                        letterSpacing: 0.5,
+                        color: AppColors.onNavyMuted,
+                        fontSize: 14,
                       ),
                     ),
-                    const SizedBox(height: 32),
                   ],
                 ),
-              ),
-            ],
+                const SizedBox(height: 20),
+                const Text(
+                  'PT Mekar Armada Jaya',
+                  style: TextStyle(color: Color(0xFFA9B8CF), fontSize: 13),
+                ),
+                const SizedBox(height: 32),
+              ],
+            ),
           ),
         ),
       ),

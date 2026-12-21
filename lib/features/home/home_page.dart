@@ -7,7 +7,11 @@ import '../../core/services/api_client.dart';
 import '../../core/services/pending_scan_service.dart';
 import '../../core/services/tag_fifo_service.dart';
 import '../../shared/app_colors.dart';
+import '../../shared/app_theme.dart';
+import '../../shared/format.dart';
 import '../../shared/widgets/app_drawer.dart';
+import '../../shared/widgets/result_panel.dart';
+import '../scan/scan_page.dart' show ScanPageArgs;
 import 'scan_choice_card.dart';
 
 class HomePage extends StatefulWidget {
@@ -17,25 +21,34 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
+enum _Kind { sent, pending, paired }
+
+/// Satu baris "Aktivitas terakhir".
+class _Activity {
+  final String title;
+  final String meta;
+  final DateTime? at;
+  final _Kind kind;
+  const _Activity(this.title, this.meta, this.at, this.kind);
+}
+
 class _HomePageState extends State<HomePage> {
+  static const _activityCount = 5;
+
   String _username = 'User';
   String _nik = '';
   bool _loadingHistory = true;
-  int _pendingCount = 0;
   bool _syncing = false;
   List<Map<String, dynamic>> _pendingItems = [];
   String _appVersion = '';
 
   /// Null bila belum diketahui (belum dimuat, offline, atau fitur belum aktif).
+  int? _arrivedToday;
   int? _pairedToday;
 
-  // Sesi scan terakhir (hasil pengelompokan)
-  List<Map<String, dynamic>> _lastSession = [];
-  DateTime? _sessionStart;
-  DateTime? _sessionEnd;
-
-  // Batas jeda antar scan untuk dianggap satu sesi (menit)
-  static const int _sessionGapMinutes = 30;
+  /// Label box yang sudah discan, terbaru dulu.
+  List<Map<String, dynamic>> _arrivals = [];
+  List<Map<String, dynamic>> _pairs = [];
 
   @override
   void initState() {
@@ -51,18 +64,24 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _init() async {
     final prefs = await SharedPreferences.getInstance();
-    _username = prefs.getString('username') ?? 'User';
-    _nik = prefs.getString('nik') ?? prefs.getString('email') ?? '';
+    if (!mounted) return;
+    setState(() {
+      _username = prefs.getString('username') ?? 'User';
+      _nik = prefs.getString('nik') ?? prefs.getString('email') ?? '';
+    });
     _fetchPairedToday();
     await _syncPending();
-    await _fetchLastSession();
+    await _fetchHistory();
   }
 
   Future<void> _fetchPairedToday() async {
     try {
       final result = await TagFifoService.history(DateTime.now());
       if (mounted && result.code == 'OK') {
-        setState(() => _pairedToday = result.items.length);
+        setState(() {
+          _pairs = result.items;
+          _pairedToday = result.items.length;
+        });
       }
     } on UnauthorizedException {
       return;
@@ -71,15 +90,28 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _refresh() async {
     _fetchPairedToday();
-    await _fetchLastSession();
+    await _fetchHistory();
   }
 
   Future<void> _open(String route) async {
-    await Navigator.pushNamed(context, route);
+    final latest = _arrivals.firstOrNull;
+    final at = parseDate(latest?['date_scanned']);
+    await Navigator.pushNamed(
+      context,
+      route,
+      arguments: route == '/scan'
+          ? ScanPageArgs(
+              todayCount: _arrivedToday,
+              lastScan: latest == null || at == null
+                  ? null
+                  : '${latest['material'] ?? '-'} · ${formatWhen(at)}',
+            )
+          : null,
+    );
     if (!mounted) return;
     _fetchPairedToday();
     await _syncPending();
-    if (mounted) _fetchLastSession();
+    if (mounted) _fetchHistory();
   }
 
   @override
@@ -92,73 +124,44 @@ class _HomePageState extends State<HomePage> {
   /// Antrian berubah dari luar (sync otomatis / POST latar belakang selesai).
   Future<void> _reloadPending() async {
     final items = await PendingScanService.getAll();
-    if (!mounted) return;
-    setState(() {
-      _pendingCount = items.length;
-      _pendingItems = items;
-    });
+    if (mounted) setState(() => _pendingItems = items);
   }
 
   // ── Sync pending scans ────────────────────────────────────────────────────
   Future<void> _syncPending() async {
     final items = await PendingScanService.getAll();
-    if (mounted) {
-      setState(() {
-        _pendingCount = items.length;
-        _pendingItems = items;
-      });
-    }
+    if (mounted) setState(() => _pendingItems = items);
     if (items.isEmpty) return;
 
     if (mounted) setState(() => _syncing = true);
     final synced = await PendingScanService.syncAll();
     final remaining = await PendingScanService.getAll();
-    if (mounted) {
-      setState(() {
-        _pendingCount = remaining.length;
-        _pendingItems = remaining;
-        _syncing = false;
-      });
-      if (synced > 0) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            behavior: SnackBarBehavior.floating,
-            backgroundColor: Colors.transparent,
-            elevation: 0,
-            margin: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-            content: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              decoration: BoxDecoration(
-                color: Colors.green.shade700,
-                borderRadius: BorderRadius.circular(14),
+    if (!mounted) return;
+    setState(() {
+      _pendingItems = remaining;
+      _syncing = false;
+    });
+    if (synced > 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppColors.success,
+          content: Row(
+            children: [
+              const Icon(Icons.cloud_done_rounded, color: Colors.white),
+              const SizedBox(width: 10),
+              Text(
+                '$synced scan berhasil terkirim',
+                style: const TextStyle(fontWeight: FontWeight.w600),
               ),
-              child: Row(
-                children: [
-                  const Icon(
-                    Icons.cloud_done_rounded,
-                    color: Colors.white,
-                    size: 20,
-                  ),
-                  const SizedBox(width: 10),
-                  Text(
-                    '$synced scan berhasil disinkronkan',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w600,
-                      fontSize: 13,
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            ],
           ),
-        );
-      }
+        ),
+      );
     }
   }
 
-  // ── Fetch history & kelompokkan sesi terakhir ─────────────────────────────
-  Future<void> _fetchLastSession() async {
+  // ── Fetch history ─────────────────────────────────────────────────────────
+  Future<void> _fetchHistory() async {
     setState(() => _loadingHistory = true);
 
     try {
@@ -167,8 +170,6 @@ class _HomePageState extends State<HomePage> {
       ).replace(queryParameters: {'nik': _nik});
 
       debugPrint('[HomePage] GET → $uri');
-      debugPrint('[HomePage]   nik: $_nik');
-
       final response = await ApiClient.get(uri);
       debugPrint('[HomePage] GET ← ${response.statusCode}');
       debugPrint('[HomePage]   body: ${response.body}');
@@ -177,7 +178,7 @@ class _HomePageState extends State<HomePage> {
       if (data['status'] == true && data['data'] is List) {
         final all = List<Map<String, dynamic>>.from(data['data']);
         debugPrint('[HomePage] ✓ ${all.length} item history diterima');
-        _groupLastSession(all);
+        _setArrivals(all);
       } else {
         debugPrint('[HomePage] ✗ status bukan true atau data bukan list');
       }
@@ -188,139 +189,129 @@ class _HomePageState extends State<HomePage> {
       debugPrint(
         '[HomePage] ✗ Server return non-JSON (HTML?) HTTP ${e.statusCode}',
       );
-      debugPrint('[HomePage]   Kemungkinan endpoint salah atau server error');
-      debugPrint(
-        '[HomePage]   body awal: ${e.body.substring(0, e.body.length.clamp(0, 100))}',
-      );
-      // Biarkan kosong; tampilkan "Belum ada scan" ke user
     } catch (e) {
-      debugPrint('[HomePage] ✗ Error _fetchLastSession: $e');
+      debugPrint('[HomePage] ✗ Error _fetchHistory: $e');
       // Biarkan kosong; user bisa lihat semua di halaman Riwayat
     }
 
     if (mounted) setState(() => _loadingHistory = false);
   }
 
-  // ── Logika pengelompokan sesi ─────────────────────────────────────────────
-  // Ambil item yang sudah discan (date_scanned tidak null), urutkan terbaru dulu.
-  // Mulai dari scan paling baru, terus masukkan item berikutnya selama jeda
-  // dengan item sebelumnya ≤ _sessionGapMinutes. Berhenti saat jeda terlampaui.
-  void _groupLastSession(List<Map<String, dynamic>> all) {
-    final scanned = all.where((e) {
-      return e['is_scanned'] == 'Y' &&
-          e['date_scanned'] != null &&
-          (e['date_scanned'] as String).isNotEmpty;
-    }).toList();
-
-    if (scanned.isEmpty) {
-      _lastSession = [];
-      _sessionStart = null;
-      _sessionEnd = null;
-      return;
-    }
-
-    // Urutkan terbaru → terlama
-    scanned.sort((a, b) {
-      final ta = _parseDateTime(a['date_scanned']);
-      final tb = _parseDateTime(b['date_scanned']);
-      if (ta == null && tb == null) return 0;
-      if (ta == null) return 1;
-      if (tb == null) return -1;
-      return tb.compareTo(ta);
-    });
-
-    final session = <Map<String, dynamic>>[];
-    DateTime? prev;
-
-    for (final item in scanned) {
-      final t = _parseDateTime(item['date_scanned']);
-      if (t == null) continue;
-
-      if (prev == null) {
-        // Item pertama (paling baru) — selalu masuk
-        session.add(item);
-        prev = t;
-      } else {
-        // Cek jeda antara item ini (lebih lama) dengan item sebelumnya
-        final gap = prev.difference(t).inMinutes;
-        if (gap <= _sessionGapMinutes) {
-          session.add(item);
-          prev = t;
-        } else {
-          break; // Jeda terlalu besar — sesi sudah selesai
-        }
-      }
-    }
-
-    // Urutkan kembali terlama → terbaru untuk tampilan
-    session.sort((a, b) {
-      final ta = _parseDateTime(a['date_scanned']);
-      final tb = _parseDateTime(b['date_scanned']);
-      if (ta == null || tb == null) return 0;
-      return ta.compareTo(tb);
-    });
-
-    _lastSession = session;
-    _sessionStart = _parseDateTime(session.first['date_scanned']);
-    _sessionEnd = _parseDateTime(session.last['date_scanned']);
-  }
-
-  DateTime? _parseDateTime(dynamic raw) {
-    if (raw == null) return null;
-    try {
-      return DateTime.parse(raw.toString());
-    } catch (_) {
-      return null;
-    }
-  }
-
-  String _fmtTime(DateTime? dt) {
-    if (dt == null) return '--:--';
-    return '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
-  }
-
-  String _fmtDateShort(DateTime? dt) {
-    if (dt == null) return '-';
+  void _setArrivals(List<Map<String, dynamic>> all) {
+    final scanned = [
+      for (final e in all)
+        if (e['is_scanned'] == 'Y' && parseDate(e['date_scanned']) != null) e,
+    ];
+    scanned.sort(
+      (a, b) => parseDate(
+        b['date_scanned'],
+      )!.compareTo(parseDate(a['date_scanned'])!),
+    );
     final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final d = DateTime(dt.year, dt.month, dt.day);
-    if (d == today) return 'Hari ini';
-    if (d == today.subtract(const Duration(days: 1))) return 'Kemarin';
-    return '${dt.day.toString().padLeft(2, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.year}';
+    _arrivals = scanned;
+    _arrivedToday = scanned
+        .where((e) => isSameDay(parseDate(e['date_scanned'])!, now))
+        .length;
   }
+
+  List<_Activity> get _activities {
+    final pendingIds = {
+      for (final p in _pendingItems) p['barcode']?.toString() ?? '',
+    };
+    final list = <_Activity>[
+      for (final p in _pendingItems)
+        _Activity(
+          (p['material'] ?? p['barcode'] ?? '-').toString(),
+          _meta(
+            'Kedatangan',
+            '${p['qty'] ?? ''}'.isNotEmpty ? p['qty'] : p['quantity'],
+            parseDate(p['cached_at']),
+          ),
+          parseDate(p['cached_at'])?.toLocal(),
+          _Kind.pending,
+        ),
+      for (final a in _arrivals.take(_activityCount))
+        if (!pendingIds.contains(a['id_box_label']?.toString()))
+          _Activity(
+            (a['material'] ?? '-').toString(),
+            _meta('Kedatangan', a['quantity'], parseDate(a['date_scanned'])),
+            parseDate(a['date_scanned']),
+            _Kind.sent,
+          ),
+      for (final p in _pairs)
+        _Activity(
+          (p['material'] ?? '-').toString(),
+          [
+            'Pengawinan',
+            if ((p['lokasi'] ?? '').toString().isNotEmpty)
+              'Simpan di ${p['lokasi']}'
+            else if ((p['job_no'] ?? '').toString().isNotEmpty)
+              'Job ${p['job_no']}',
+            if (parseDate(p['paired_at']) case final at?) formatWhen(at),
+          ].join(' · '),
+          parseDate(p['paired_at']),
+          _Kind.paired,
+        ),
+    ];
+    list.sort((a, b) {
+      if (a.at == null) return 1;
+      if (b.at == null) return -1;
+      return b.at!.compareTo(a.at!);
+    });
+    return list.take(_activityCount).toList();
+  }
+
+  String _meta(String kind, dynamic qty, DateTime? at) => [
+    kind,
+    if (qty != null && '$qty'.isNotEmpty) '${formatQty(qty)} pcs',
+    if (at != null) formatWhen(at.toLocal()),
+  ].join(' · ');
 
   // ── Build ─────────────────────────────────────────────────────────────────
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFF4F6FB),
       appBar: AppBar(
-        title: const Text(
-          'GR Scanner',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-        centerTitle: true,
-        elevation: 0,
-        backgroundColor: Colors.transparent,
-        flexibleSpace: Container(
-          decoration: const BoxDecoration(
-            gradient: LinearGradient(
-              colors: [Colors.red, Colors.blue],
-              stops: [0.33, 1.0],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
+        titleSpacing: 4,
+        title: Row(
+          children: [
+            Container(
+              width: 30,
+              height: 30,
+              padding: const EdgeInsets.all(2),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Image.asset('assets/images/ico.png', fit: BoxFit.contain),
             ),
-          ),
+            const SizedBox(width: 12),
+            const Text('GR Scanner'),
+          ],
         ),
-        foregroundColor: Colors.white,
         actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: Image.asset(
-              'assets/images/ico.png',
-              height: 32,
-              fit: BoxFit.contain,
+          Semantics(
+            label: 'Akun: $_username',
+            child: Container(
+              width: 36,
+              height: 36,
+              margin: const EdgeInsets.only(right: 12),
+              alignment: Alignment.center,
+              decoration: const BoxDecoration(
+                color: AppColors.navyRaised,
+                shape: BoxShape.circle,
+              ),
+              child: ExcludeSemantics(
+                child: Text(
+                  initials(_username),
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
             ),
           ),
         ],
@@ -328,724 +319,254 @@ class _HomePageState extends State<HomePage> {
       drawer: const AppDrawer(),
       body: RefreshIndicator(
         onRefresh: _refresh,
-        child: SingleChildScrollView(
+        child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Greeting
-              Text(
-                'Mau scan apa?',
-                style: const TextStyle(
-                  fontSize: 24,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.black87,
-                ),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+          children: [
+            Text(
+              'Halo, $_username',
+              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              formatLongDate(DateTime.now()),
+              style: const TextStyle(
+                fontSize: 14,
+                color: AppColors.textSecondary,
               ),
-              const SizedBox(height: 4),
-              Text(
-                'Halo, $_username'
-                '${_appVersion.isEmpty ? '' : ' · $_appVersion'}',
-                style: const TextStyle(fontSize: 14, color: Colors.black54),
+            ),
+            const SizedBox(height: 16),
+
+            if (_pendingItems.isNotEmpty) ...[
+              _PendingBanner(
+                count: _pendingItems.length,
+                syncing: _syncing,
+                onSend: () async {
+                  await _syncPending();
+                  if (mounted) _fetchHistory();
+                },
               ),
               const SizedBox(height: 16),
-
-              ScanChoiceCard(
-                title: 'Scan Kedatangan',
-                description: 'Barang baru datang dari supplier.',
-                targets: const [(Icons.inventory_2_rounded, 'Label Box')],
-                color: AppColors.arrival,
-                onTap: () => _open('/scan'),
-              ),
-              const SizedBox(height: 14),
-              ScanChoiceCard(
-                title: 'Scan Pengawinan',
-                description: 'Kawinkan label box dengan TAG FIFO.',
-                targets: const [
-                  (Icons.inventory_2_rounded, 'Label Box'),
-                  (Icons.sell_rounded, 'TAG FIFO'),
-                ],
-                color: AppColors.pairing,
-                footer: _pairedToday == null || _pairedToday == 0
-                    ? null
-                    : '$_pairedToday label box dikawinkan hari ini',
-                onTap: () => _open('/pair'),
-              ),
-
-              const SizedBox(height: 28),
-
-              // Banner pending offline
-              if (_pendingCount > 0) ...[
-                _PendingBanner(
-                  items: _pendingItems,
-                  syncing: _syncing,
-                  onSync: () async {
-                    await _syncPending();
-                    if (mounted) _fetchLastSession();
-                  },
-                ),
-                const SizedBox(height: 24),
-              ],
-
-              // Scan terakhir section
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Expanded(
-                    child: Text(
-                      'Kedatangan Terakhir',
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.black87,
-                      ),
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: () => Navigator.pushNamed(context, '/history'),
-                    child: const Text(
-                      'Lihat Semua',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: Colors.blue,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-
-              _buildLastSession(),
             ],
-          ),
+
+            const Text(
+              'Pilih pekerjaan',
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+                color: AppColors.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 12),
+            ScanChoiceCard(
+              title: 'Scan Kedatangan',
+              description: 'Barang datang dari supplier',
+              icon: Icons.local_shipping_outlined,
+              footer: _arrivedToday == null
+                  ? null
+                  : '$_arrivedToday label box hari ini',
+              onTap: () => _open('/scan'),
+            ),
+            const SizedBox(height: 12),
+            ScanChoiceCard(
+              title: 'Scan Pengawinan',
+              description: 'Label box + TAG FIFO',
+              icon: Icons.link_rounded,
+              footer: _pairedToday == null
+                  ? null
+                  : '$_pairedToday dikawinkan hari ini',
+              onTap: () => _open('/pair'),
+            ),
+            const SizedBox(height: 16),
+
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    'Aktivitas terakhir',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w500,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pushNamed(context, '/history'),
+                  style: TextButton.styleFrom(
+                    foregroundColor: AppColors.action,
+                    textStyle: const TextStyle(
+                      fontFamily: appFont,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  child: const Text('Lihat semua'),
+                ),
+              ],
+            ),
+            _buildActivities(),
+            if (_appVersion.isNotEmpty) ...[
+              const SizedBox(height: 20),
+              Text(
+                'GR Scanner $_appVersion',
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 12, color: AppColors.textMuted),
+              ),
+            ],
+          ],
         ),
       ),
     );
   }
 
-  // ── Widget sesi scan terakhir ─────────────────────────────────────────────
-
-  Widget _buildLastSession() {
-    if (_loadingHistory) {
+  Widget _buildActivities() {
+    final items = _activities;
+    if (_loadingHistory && items.isEmpty) {
       return const Padding(
         padding: EdgeInsets.symmetric(vertical: 32),
         child: Center(child: CircularProgressIndicator()),
       );
     }
-
-    if (_lastSession.isEmpty) {
-      return Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(vertical: 32),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: Colors.grey.shade200),
-        ),
-        child: Column(
-          children: [
-            Icon(Icons.inbox_rounded, size: 48, color: Colors.grey.shade300),
-            const SizedBox(height: 12),
-            Text(
-              'Belum ada scan',
-              style: TextStyle(
-                color: Colors.grey.shade500,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    return Column(
-      children: [
-        // Session header
-        _SessionHeader(
-          itemCount: _lastSession.length,
-          sessionStart: _sessionStart,
-          sessionEnd: _sessionEnd,
-          fmtDateShort: _fmtDateShort,
-          fmtTime: _fmtTime,
-          gapMinutes: _sessionGapMinutes,
-        ),
-        const SizedBox(height: 8),
-
-        // Item list (tampilkan maks 5, sisanya kolaps)
-        _SessionItemList(items: _lastSession, fmtTime: _fmtTime),
-      ],
-    );
-  }
-}
-
-// ─── Pending Banner ───────────────────────────────────────────────────────────
-
-class _PendingBanner extends StatelessWidget {
-  final List<Map<String, dynamic>> items;
-  final bool syncing;
-  final VoidCallback onSync;
-
-  static const int _maxVisible = 5;
-
-  const _PendingBanner({
-    required this.items,
-    required this.syncing,
-    required this.onSync,
-  });
-
-  String _fmtCachedAt(dynamic raw) {
-    if (raw == null) return '-';
-    try {
-      final dt = DateTime.parse(raw.toString()).toLocal();
-      final now = DateTime.now();
-      final today = DateTime(now.year, now.month, now.day);
-      final d = DateTime(dt.year, dt.month, dt.day);
-      final hm =
-          '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
-      if (d == today) return 'Hari ini $hm';
-      if (d == today.subtract(const Duration(days: 1))) return 'Kemarin $hm';
-      return '${dt.day.toString().padLeft(2, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.year} $hm';
-    } catch (_) {
-      return '-';
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final count = items.length;
-    final visibleItems = items.take(_maxVisible).toList();
-    final extra = count - visibleItems.length;
-
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.amber.shade50,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Colors.amber.shade300),
-      ),
-      child: Column(
-        children: [
-          // Header row
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
-            child: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: Colors.amber.shade100,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Icon(
-                    Icons.cloud_off_rounded,
-                    color: Colors.amber.shade800,
-                    size: 20,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '$count scan menunggu sinkronisasi',
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 13,
-                          color: Colors.amber.shade900,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'Tersimpan lokal saat offline',
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: Colors.amber.shade800,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                GestureDetector(
-                  onTap: syncing ? null : onSync,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 7,
-                    ),
-                    decoration: BoxDecoration(
-                      color: syncing
-                          ? Colors.grey.shade200
-                          : Colors.amber.shade700,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: syncing
-                        ? SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(
-                              color: Colors.grey.shade500,
-                              strokeWidth: 2,
-                            ),
-                          )
-                        : const Text(
-                            'Sinkron',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          // Divider
-          Divider(height: 1, color: Colors.amber.shade200),
-
-          // Per-item detail list
-          ...visibleItems.asMap().entries.map((entry) {
-            final idx = entry.key;
-            final item = entry.value;
-            final hasLabelbox = item['has_labelbox_data'] == true;
-            final title = hasLabelbox
-                ? (item['material']?.toString() ??
-                      item['barcode']?.toString() ??
-                      '-')
-                : (item['barcode']?.toString() ?? '-');
-            final subtitle = hasLabelbox
-                ? (item['id_box_label']?.toString() ??
-                      item['barcode']?.toString() ??
-                      '')
-                : 'Data belum diambil dari server';
-            final qty = hasLabelbox
-                ? item['qty']?.toString() ?? item['quantity']?.toString()
-                : null;
-            final cachedAt = _fmtCachedAt(item['cached_at']);
-            final isLast = idx == visibleItems.length - 1 && extra == 0;
-
-            return Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 9,
-                  ),
-                  child: Row(
-                    children: [
-                      // Number badge
-                      Container(
-                        width: 22,
-                        height: 22,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: Colors.amber.shade200,
-                          borderRadius: BorderRadius.circular(5),
-                        ),
-                        child: Text(
-                          '${idx + 1}',
-                          style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.amber.shade900,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      // Title & subtitle
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              title,
-                              style: const TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: Colors.black87,
-                              ),
-                            ),
-                            if (subtitle.isNotEmpty) ...[
-                              const SizedBox(height: 1),
-                              Text(
-                                subtitle,
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  color: hasLabelbox
-                                      ? Colors.grey.shade500
-                                      : Colors.orange.shade700,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      // Qty + time
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          if (qty != null && qty.isNotEmpty)
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.amber.shade100,
-                                borderRadius: BorderRadius.circular(5),
-                              ),
-                              child: Text(
-                                '$qty pcs',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w600,
-                                  color: Colors.amber.shade900,
-                                ),
-                              ),
-                            ),
-                          const SizedBox(height: 2),
-                          Text(
-                            cachedAt,
-                            style: TextStyle(
-                              fontSize: 9,
-                              color: Colors.grey.shade500,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-                if (!isLast) Divider(height: 1, color: Colors.amber.shade100),
-              ],
-            );
-          }),
-
-          // "+N lainnya" indicator
-          if (extra > 0) ...[
-            Divider(height: 1, color: Colors.amber.shade200),
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Text(
-                '+$extra item lainnya',
-                style: TextStyle(
-                  fontSize: 11,
-                  color: Colors.amber.shade800,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-// ─── Session Header ───────────────────────────────────────────────────────────
-
-class _SessionHeader extends StatelessWidget {
-  final int itemCount;
-  final DateTime? sessionStart;
-  final DateTime? sessionEnd;
-  final String Function(DateTime?) fmtDateShort;
-  final String Function(DateTime?) fmtTime;
-  final int gapMinutes;
-
-  const _SessionHeader({
-    required this.itemCount,
-    required this.sessionStart,
-    required this.sessionEnd,
-    required this.fmtDateShort,
-    required this.fmtTime,
-    required this.gapMinutes,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final dateLabel = fmtDateShort(sessionEnd);
-    final timeRange =
-        sessionStart != null &&
-            sessionEnd != null &&
-            sessionStart!.millisecondsSinceEpoch !=
-                sessionEnd!.millisecondsSinceEpoch
-        ? '${fmtTime(sessionStart)} – ${fmtTime(sessionEnd)}'
-        : fmtTime(sessionEnd);
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: [Colors.blue.shade600, Colors.blue.shade800],
-          begin: Alignment.centerLeft,
-          end: Alignment.centerRight,
-        ),
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
-      ),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(7),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.2),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: const Icon(
-              Icons.schedule_rounded,
-              color: Colors.white,
-              size: 18,
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Sesi terakhir  ·  $itemCount item',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 13,
-                  ),
-                ),
-                const SizedBox(height: 1),
-                Text(
-                  '$dateLabel  ·  $timeRange',
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.8),
-                    fontSize: 11,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.2),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Text(
-              '≤ ${gapMinutes}m',
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 10,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// ─── Session Item List ────────────────────────────────────────────────────────
-
-class _SessionItemList extends StatefulWidget {
-  final List<Map<String, dynamic>> items;
-  final String Function(DateTime?) fmtTime;
-
-  const _SessionItemList({required this.items, required this.fmtTime});
-
-  @override
-  State<_SessionItemList> createState() => _SessionItemListState();
-}
-
-class _SessionItemListState extends State<_SessionItemList> {
-  static const int _previewCount = 5;
-  bool _expanded = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final showCount = _expanded
-        ? widget.items.length
-        : widget.items.length.clamp(0, _previewCount);
-    final hasMore = widget.items.length > _previewCount;
-
     return Container(
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: const BorderRadius.vertical(bottom: Radius.circular(14)),
-        border: Border.all(color: Colors.grey.shade200),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.04),
-            blurRadius: 8,
-            offset: const Offset(0, 3),
-          ),
-        ],
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.border),
       ),
-      child: Column(
-        children: [
-          // Items
-          ListView.separated(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: showCount,
-            separatorBuilder: (ctx, i) =>
-                Divider(height: 1, color: Colors.grey.shade100),
-            itemBuilder: (context, index) {
-              final item = widget.items[index];
-              final t = _parseDateTime(item['date_scanned']);
-              return _SessionItem(
-                material: item['material']?.toString() ?? '-',
-                idBoxLabel: item['id_box_label']?.toString() ?? '-',
-                qty: item['quantity']?.toString() ?? '-',
-                time: widget.fmtTime(t),
-                index: index + 1,
-              );
-            },
-          ),
-
-          // Show more / less
-          if (hasMore) ...[
-            Divider(height: 1, color: Colors.grey.shade100),
-            InkWell(
-              onTap: () => setState(() => _expanded = !_expanded),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 10),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      _expanded
-                          ? Icons.keyboard_arrow_up_rounded
-                          : Icons.keyboard_arrow_down_rounded,
-                      size: 18,
-                      color: Colors.blue,
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      _expanded
-                          ? 'Sembunyikan'
-                          : '+${widget.items.length - _previewCount} item lainnya',
-                      style: const TextStyle(
-                        color: Colors.blue,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
+      clipBehavior: Clip.antiAlias,
+      child: items.isEmpty
+          ? const Padding(
+              padding: EdgeInsets.symmetric(vertical: 28, horizontal: 16),
+              child: Text(
+                'Belum ada scan',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 15,
+                  color: AppColors.textSecondary,
                 ),
               ),
+            )
+          : Column(
+              children: [
+                for (final (i, a) in items.indexed) ...[
+                  if (i > 0) const Divider(),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                a.title,
+                                style: const TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                a.meta,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  color: AppColors.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        switch (a.kind) {
+                          _Kind.sent => const StatusChip.success('Terkirim'),
+                          _Kind.pending => const StatusChip.warning(
+                            'Belum terkirim',
+                          ),
+                          _Kind.paired => const StatusChip.success('Dikawinkan'),
+                        },
+                      ],
+                    ),
+                  ),
+                ],
+              ],
             ),
-          ],
-        ],
-      ),
     );
-  }
-
-  DateTime? _parseDateTime(dynamic raw) {
-    if (raw == null) return null;
-    try {
-      return DateTime.parse(raw.toString());
-    } catch (_) {
-      return null;
-    }
   }
 }
 
-// ─── Session Item Row ─────────────────────────────────────────────────────────
+class _PendingBanner extends StatelessWidget {
+  final int count;
+  final bool syncing;
+  final VoidCallback onSend;
 
-class _SessionItem extends StatelessWidget {
-  final String material;
-  final String idBoxLabel;
-  final String qty;
-  final String time;
-  final int index;
-
-  const _SessionItem({
-    required this.material,
-    required this.idBoxLabel,
-    required this.qty,
-    required this.time,
-    required this.index,
+  const _PendingBanner({
+    required this.count,
+    required this.syncing,
+    required this.onSend,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+      decoration: BoxDecoration(
+        color: AppColors.warningTint,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.warningBorder),
+      ),
       child: Row(
         children: [
-          // Nomor urut
-          Container(
-            width: 26,
-            height: 26,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: Colors.blue.shade50,
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Text(
-              '$index',
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.bold,
-                color: Colors.blue.shade700,
-              ),
-            ),
-          ),
-          const SizedBox(width: 10),
-
-          // Material & label
+          const Icon(Icons.cloud_upload_outlined, color: AppColors.warning),
+          const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  material,
+                  '$count scan belum terkirim',
                   style: const TextStyle(
-                    fontWeight: FontWeight.w600,
-                    fontSize: 13,
-                    color: Colors.black87,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.warningText,
                   ),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  idBoxLabel,
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontFamily: 'monospace',
-                    color: Colors.grey.shade500,
-                  ),
+                const Text(
+                  'Tersimpan di HP, kirim saat ada sinyal.',
+                  style: TextStyle(fontSize: 13, color: AppColors.warningText),
                 ),
               ],
             ),
           ),
-
-          // Qty + waktu
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                  color: Colors.orange.shade50,
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  '$qty pcs',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: Colors.orange.shade700,
-                  ),
-                ),
+          const SizedBox(width: 8),
+          FilledButton(
+            onPressed: syncing ? null : onSend,
+            style: FilledButton.styleFrom(
+              backgroundColor: AppColors.warning,
+              disabledBackgroundColor: AppColors.warningBorder,
+              minimumSize: const Size(0, 44),
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
               ),
-              const SizedBox(height: 4),
-              Text(
-                time,
-                style: TextStyle(fontSize: 11, color: Colors.grey.shade500),
+              textStyle: const TextStyle(
+                fontFamily: appFont,
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
               ),
-            ],
+            ),
+            child: syncing
+                ? const SizedBox.square(
+                    dimension: 18,
+                    child: CircularProgressIndicator(
+                      color: Colors.white,
+                      strokeWidth: 2.5,
+                    ),
+                  )
+                : const Text('Kirim'),
           ),
         ],
       ),

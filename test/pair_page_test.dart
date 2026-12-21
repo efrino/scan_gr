@@ -88,7 +88,7 @@ void main() {
       () => reply(200, 'PAIRED', label(paired: true)),
     ]);
     await scanCode(t, id);
-    expect(find.text('Sekarang scan TAG FIFO-nya'), findsOneWidget);
+    expect(find.text('Sekarang scan QR di TAG FIFO'), findsOneWidget);
     expect(find.text('MMK403049'), findsOneWidget);
 
     scan(tag);
@@ -130,7 +130,7 @@ void main() {
     await t.pumpAndSettle(const Duration(seconds: 1));
   });
 
-  testWidgets('dialog ditutup, TAG salah masih di kamera: tidak diulang', (
+  testWidgets('lembar ditutup, TAG salah masih di kamera: tidak diulang', (
     t,
   ) async {
     await open(t, [
@@ -143,7 +143,7 @@ void main() {
       away(250);
       scan('TAG:$otherId');
     }
-    await t.tap(find.text('Scan TAG Lagi'));
+    await t.tap(find.text('Scan TAG lagi'));
     await t.pumpAndSettle();
     away(250);
     scan('TAG:$otherId');
@@ -163,9 +163,9 @@ void main() {
     expect(find.text('TAG FIFO tidak cocok'), findsOneWidget);
     expect(find.text(otherId), findsOneWidget);
 
-    await t.tap(find.text('Scan TAG Lagi'));
+    await t.tap(find.text('Scan TAG lagi'));
     await t.pumpAndSettle();
-    expect(find.text('Sekarang scan TAG FIFO-nya'), findsOneWidget);
+    expect(find.text('Sekarang scan QR di TAG FIFO'), findsOneWidget);
     expect(find.text('MMK403049'), findsOneWidget);
   });
 
@@ -191,7 +191,7 @@ void main() {
     await scanCode(t, tag);
     expect(find.text('Tidak ada koneksi'), findsOneWidget);
 
-    await t.tap(find.text('Coba Lagi'));
+    await t.tap(find.text('Coba lagi'));
     await t.pump(const Duration(milliseconds: 400));
     await t.pump(const Duration(milliseconds: 400));
     expect(find.text('Berhasil dikawinkan'), findsOneWidget);
@@ -225,7 +225,7 @@ void main() {
     expect(jsonDecode(calls.last.body), {'labelbox': id, 'tag': tag});
   });
 
-  testWidgets('dialog sukses ditutup tepat sebelum waktunya: halaman tetap', (
+  testWidgets('lembar sukses ditutup tepat sebelum waktunya: halaman tetap', (
     t,
   ) async {
     await open(t, [
@@ -236,7 +236,7 @@ void main() {
     scan(tag);
     await t.pump(const Duration(milliseconds: 100));
     await t.pump(const Duration(milliseconds: 2450));
-    await t.tap(find.text('Lanjut'));
+    await t.tap(find.text('Kawinkan label box berikutnya'));
     for (var i = 0; i < 100; i++) {
       await t.pump(const Duration(milliseconds: 20));
     }

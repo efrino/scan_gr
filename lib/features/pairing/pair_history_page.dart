@@ -3,9 +3,10 @@ import 'package:flutter/material.dart';
 import '../../core/services/api_client.dart';
 import '../../core/services/tag_fifo_service.dart';
 import '../../shared/app_colors.dart';
+import '../../shared/format.dart';
 import '../../shared/widgets/app_drawer.dart';
+import '../../shared/widgets/result_panel.dart';
 import 'pair_message.dart';
-import 'pair_page.dart' show formatQty;
 
 /// Label box yang dikawinkan akun ini, per hari.
 class PairHistoryPage extends StatefulWidget {
@@ -56,24 +57,11 @@ class _PairHistoryPageState extends State<PairHistoryPage> {
 
   bool get _isToday => DateUtils.isSameDay(_date, DateTime.now());
 
-  String get _dateLabel {
-    final d = PairMessage.formatDateTime(
-      TagFifoService.formatDate(_date),
-    ).substring(0, 10);
-    return _isToday ? 'Hari ini, $d' : d;
-  }
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFF4F6FB),
       appBar: AppBar(
-        title: const Text(
-          'Riwayat Pengawinan',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-        backgroundColor: AppColors.pairing,
-        foregroundColor: Colors.white,
+        title: const Text('Riwayat Pengawinan'),
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh_rounded),
@@ -85,32 +73,46 @@ class _PairHistoryPageState extends State<PairHistoryPage> {
       drawer: const AppDrawer(),
       body: Column(
         children: [
-          Material(
+          Container(
             color: Colors.white,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             child: Row(
               children: [
-                IconButton(
+                _DayButton(
                   tooltip: 'Hari sebelumnya',
-                  icon: const Icon(Icons.chevron_left_rounded, size: 32),
+                  icon: Icons.chevron_left_rounded,
                   onPressed: () => _setDate(DateUtils.addDaysToDate(_date, -1)),
                 ),
                 Expanded(
-                  child: TextButton.icon(
-                    onPressed: _pickDate,
-                    icon: const Icon(Icons.calendar_today_rounded, size: 18),
-                    label: Text(_dateLabel),
-                    style: TextButton.styleFrom(
-                      foregroundColor: Colors.black87,
-                      textStyle: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
+                  child: InkWell(
+                    onTap: _pickDate,
+                    borderRadius: BorderRadius.circular(12),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Column(
+                        children: [
+                          Text(
+                            _isToday ? 'Hari ini' : weekdayName(_date),
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          Text(
+                            formatLongDate(_date),
+                            style: const TextStyle(
+                              fontSize: 13,
+                              color: AppColors.textSecondary,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
                 ),
-                IconButton(
+                _DayButton(
                   tooltip: 'Hari berikutnya',
-                  icon: const Icon(Icons.chevron_right_rounded, size: 32),
+                  icon: Icons.chevron_right_rounded,
                   onPressed: _isToday
                       ? null
                       : () => _setDate(DateUtils.addDaysToDate(_date, 1)),
@@ -118,6 +120,7 @@ class _PairHistoryPageState extends State<PairHistoryPage> {
               ],
             ),
           ),
+          const Divider(color: AppColors.border),
           Expanded(child: _buildBody()),
         ],
       ),
@@ -130,7 +133,7 @@ class _PairHistoryPageState extends State<PairHistoryPage> {
       return const Center(child: CircularProgressIndicator());
     }
     if (result.code != 'OK') {
-      return _Empty(
+      return StateMessage(
         icon: Icons.cloud_off_rounded,
         title: PairMessage.of(result).title,
         text: switch (result.code) {
@@ -143,27 +146,51 @@ class _PairHistoryPageState extends State<PairHistoryPage> {
     }
     final items = result.items;
     if (items.isEmpty) {
-      return const _Empty(
+      return const StateMessage(
         icon: Icons.link_off_rounded,
         title: 'Belum ada pengawinan',
         text: 'Label box yang Anda kawinkan pada tanggal ini tampil di sini.',
       );
     }
-    return ListView.builder(
-      padding: const EdgeInsets.all(16),
-      itemCount: items.length + 1,
-      itemBuilder: (_, i) => i == 0
-          ? Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: Text(
-                '${items.length} label box dikawinkan',
-                style: const TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            )
-          : _HistoryTile(item: items[i - 1]),
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: ListView.separated(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+        itemCount: items.length + 1,
+        separatorBuilder: (_, _) => const SizedBox(height: 10),
+        itemBuilder: (_, i) => i == 0
+            ? SectionLabel('${items.length} label box dikawinkan')
+            : _HistoryTile(item: items[i - 1]),
+      ),
+    );
+  }
+}
+
+class _DayButton extends StatelessWidget {
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback? onPressed;
+
+  const _DayButton({required this.tooltip, required this.icon, this.onPressed});
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = onPressed != null;
+    return IconButton(
+      tooltip: tooltip,
+      onPressed: onPressed,
+      icon: Icon(icon),
+      style: IconButton.styleFrom(
+        fixedSize: const Size.square(44),
+        foregroundColor: AppColors.textStrong,
+        disabledForegroundColor: const Color(0xFF98A2B3),
+        backgroundColor: enabled ? Colors.white : const Color(0xFFF9FAFB),
+        side: BorderSide(
+          color: enabled ? AppColors.borderInput : AppColors.divider,
+          width: 1.5,
+        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
     );
   }
 }
@@ -176,119 +203,62 @@ class _HistoryTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final at = DateTime.tryParse(_text('paired_at'));
-    final time = at == null ? '-' : TimeOfDay.fromDateTime(at).format24();
-
+    final at = parseDate(item['paired_at']);
+    final job = _text('job_no');
+    final lokasi = _text('lokasi');
     return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.grey.shade300),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.border),
       ),
-      child: Row(
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
+          Row(
+            children: [
+              Expanded(
+                child: Text(
                   _text('material').isEmpty ? '-' : _text('material'),
                   style: const TextStyle(
                     fontSize: 16,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
-                const SizedBox(height: 2),
-                if (_text('job_no').isNotEmpty)
-                  Text(
-                    'Job ${_text('job_no')}',
-                    style: TextStyle(fontSize: 14, color: Colors.grey.shade800),
-                  ),
-                const SizedBox(height: 2),
-                Text(
-                  _text('id_box_label'),
-                  style: TextStyle(fontSize: 13, color: Colors.grey.shade700),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 12),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
+              ),
               Text(
-                time,
+                at == null ? '-' : formatHm(at),
                 style: const TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                  color: AppColors.textSecondary,
                 ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                '${formatQty(item['quantity'])} pcs',
-                style: TextStyle(fontSize: 14, color: Colors.grey.shade800),
               ),
             ],
           ),
-        ],
-      ),
-    );
-  }
-}
-
-extension on TimeOfDay {
-  String format24() =>
-      '${hour.toString().padLeft(2, '0')}:${minute.toString().padLeft(2, '0')}';
-}
-
-class _Empty extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final String text;
-  final VoidCallback? onRetry;
-
-  const _Empty({
-    required this.icon,
-    required this.title,
-    required this.text,
-    this.onRetry,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          children: [
-            Icon(icon, size: 56, color: Colors.grey.shade500),
-            const SizedBox(height: 16),
-            Text(
-              title,
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+          const SizedBox(height: 4),
+          Text(
+            [
+              if (job.isNotEmpty) 'Job $job',
+              '${formatQty(item['quantity'])} pcs',
+            ].join(' · '),
+            style: const TextStyle(fontSize: 13, color: AppColors.textStrong),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            _text('id_box_label'),
+            style: const TextStyle(
+              fontFamily: AppColors.mono,
+              fontSize: 12,
+              color: AppColors.textSecondary,
             ),
-            const SizedBox(height: 6),
-            Text(
-              text,
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 15, color: Colors.grey.shade800),
-            ),
-            if (onRetry != null) ...[
-              const SizedBox(height: 20),
-              FilledButton(
-                onPressed: onRetry,
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppColors.pairing,
-                ),
-                child: const Text('Coba Lagi'),
-              ),
-            ],
+          ),
+          if (lokasi.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            StatusChip.neutral('Simpan di $lokasi'),
           ],
-        ),
+        ],
       ),
     );
   }

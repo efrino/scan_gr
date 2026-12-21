@@ -10,6 +10,7 @@ import 'features/pairing/pair_page.dart';
 import 'features/scan/scan_page.dart';
 import 'features/history/history_page.dart';
 import 'features/update/update_gate.dart';
+import 'shared/app_theme.dart';
 
 void main() {
   // Log memuat token & data user, jadi dimatikan di build release.
@@ -27,12 +28,9 @@ class MyApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: 'Mekar Armada Jaya',
+      title: 'GR Scanner',
       navigatorKey: ApiClient.navigatorKey, // ← wajib agar redirect 401 bekerja
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.blue),
-        useMaterial3: true,
-      ),
+      theme: buildAppTheme(),
       // Cek versi & ajakan update di atas semua halaman.
       builder: (context, child) =>
           UpdateGate(child: child!),

@@ -11,6 +11,9 @@ class PairGuard {
   /// Tandai [code] sudah diproses.
   void remember(String code, DateTime now) => _seen[code.trim()] = now;
 
+  /// Operator minta ulang: [code] boleh diproses lagi walau masih di kamera.
+  void forget(String code) => _seen.remove(code.trim());
+
   /// True bila [code] belum pernah diproses, atau sudah hilang dari kamera
   /// selama [gap] lalu diarahkan lagi.
   bool isNew(String code, DateTime now) {

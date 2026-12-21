@@ -61,11 +61,11 @@ class PairMessage {
     ),
     TagFifoResult.network => const PairMessage(
       'Tidak ada koneksi',
-      'Data belum tercatat. Periksa jaringan, lalu tekan Coba Lagi.',
+      'Periksa jaringan, lalu tekan Coba lagi. Pengawinan tidak disimpan di HP, jadi harus terkirim sekarang.',
     ),
     TagFifoResult.serverError => const PairMessage(
       'Server bermasalah',
-      'Data belum tercatat. Tekan Coba Lagi, atau hubungi IT.',
+      'Data belum tercatat. Tekan Coba lagi, atau hubungi IT.',
     ),
     _ => PairMessage('Tidak bisa diproses', r.message),
   };
