@@ -16,7 +16,7 @@ import '../scan/scan_page.dart' show globalFlashEnabled;
 import 'pair_guard.dart';
 import 'pair_message.dart';
 
-/// Pengawinan: langkah 1 scan label box, langkah 2 scan TAG FIFO-nya.
+/// Pencocokan: langkah 1 scan label box, langkah 2 scan TAG FIFO-nya.
 class PairPage extends StatefulWidget {
   const PairPage({super.key, this.cameraBuilder, this.clock = DateTime.now});
 
@@ -52,6 +52,11 @@ class _PairPageState extends State<PairPage> {
   bool _stopped = false;
   _Hint? _hint;
   Timer? _hintTimer;
+
+  /// Label box baru saja terbaca: tanda besar menutupi kamera sebentar. Tidak
+  /// menahan scan, TAG yang terbaca selama ini langsung diproses.
+  bool _labelFlash = false;
+  Timer? _flashTimer;
   int _doneCount = 0;
 
   String _labelCode = '';
@@ -68,6 +73,7 @@ class _PairPageState extends State<PairPage> {
   @override
   void dispose() {
     _hintTimer?.cancel();
+    _flashTimer?.cancel();
     _camera?.dispose();
     super.dispose();
   }
@@ -111,6 +117,8 @@ class _PairPageState extends State<PairPage> {
   }
 
   void _flashHint(_Hint hint) {
+    // Label box-nya masih di depan kamera sesudah terbaca: itu wajar.
+    if (_labelFlash) return;
     _hintTimer?.cancel();
     _hintTimer = Timer(const Duration(milliseconds: 900), () {
       if (mounted) setState(() => _hint = null);
@@ -130,6 +138,12 @@ class _PairPageState extends State<PairPage> {
           _labelCode = code;
           _label = result;
           _step = _Step.tag;
+          _hint = null;
+          _labelFlash = true;
+        });
+        _flashTimer?.cancel();
+        _flashTimer = Timer(const Duration(milliseconds: 1500), () {
+          if (mounted) setState(() => _labelFlash = false);
         });
       } else if (await _showError(result) == _ErrorAction.retry) {
         return _checkLabel(code);
@@ -141,7 +155,10 @@ class _PairPageState extends State<PairPage> {
   }
 
   Future<void> _pair(String tag) async {
-    setState(() => _busy = _waitingServer = true);
+    setState(() {
+      _busy = _waitingServer = true;
+      _labelFlash = false;
+    });
     try {
       final result = await TagFifoService.pair(_labelCode, tag);
       if (!mounted) return;
@@ -186,6 +203,7 @@ class _PairPageState extends State<PairPage> {
       _labelCode = '';
       _label = null;
       _hint = null;
+      _labelFlash = false;
     });
   }
 
@@ -258,7 +276,7 @@ class _PairPageState extends State<PairPage> {
       child: Scaffold(
         backgroundColor: AppColors.camera,
         appBar: AppBar(
-          title: const Text('Scan Pengawinan'),
+          title: const Text('Scan Pencocokan'),
           actions: [
             IconButton(
               tooltip: 'Senter',
@@ -327,11 +345,12 @@ class _PairPageState extends State<PairPage> {
 
   Widget _buildCamera() {
     final hint = _hint;
-    final overlay = CameraOverlay(
+    final label = _label;
+    final frame = CameraOverlay(
       dimmed: _stopped,
       pill: _waitingServer
           ? CameraPill.busy(
-              _step == _Step.label ? 'Memeriksa label box…' : 'Mengawinkan…',
+              _step == _Step.label ? 'Memeriksa label box…' : 'Mencocokkan…',
             )
           : hint != null
           ? CameraPill.warning(hint.$1, detail: hint.$2)
@@ -345,12 +364,29 @@ class _PairPageState extends State<PairPage> {
       footer: _doneCount == 0
           ? null
           : Text(
-              '$_doneCount label box selesai dikawinkan',
+              '$_doneCount label box selesai dicocokkan',
               style: const TextStyle(
                 fontSize: 14,
                 color: AppColors.borderInput,
               ),
             ),
+    );
+    final overlay = Stack(
+      fit: StackFit.expand,
+      children: [
+        frame,
+        AnimatedSwitcher(
+          duration: const Duration(milliseconds: 150),
+          child: _labelFlash && label != null
+              ? ScanFlash(
+                  title: 'Label box terscan',
+                  detail:
+                      '${label.text('material')} · ${formatQty(label.data['quantity'])} pcs',
+                  next: 'Sekarang scan TAG FIFO-nya',
+                )
+              : const SizedBox.shrink(),
+        ),
+      ],
     );
 
     final builder = widget.cameraBuilder;
@@ -600,7 +636,7 @@ class _SuccessSheetState extends State<_SuccessSheet> {
         band: const ResultBand(
           tone: ResultTone.success,
           icon: Icons.check_rounded,
-          title: 'Berhasil dikawinkan',
+          title: 'Berhasil dicocokkan',
           subtitle: 'TAG FIFO cocok dengan label box',
         ),
         children: [
@@ -643,7 +679,7 @@ class _SuccessSheetState extends State<_SuccessSheet> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('Kawinkan label box berikutnya'),
+            child: const Text('Cocokkan label box berikutnya'),
           ),
         ],
       ),

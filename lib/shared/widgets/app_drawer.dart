@@ -199,7 +199,7 @@ class _AppDrawerState extends State<AppDrawer> {
                 ),
                 _MenuItem(
                   icon: Icons.link_rounded,
-                  title: 'Riwayat Pengawinan',
+                  title: 'Riwayat Pencocokan',
                   route: '/pair-history',
                   currentRoute: currentRoute,
                 ),

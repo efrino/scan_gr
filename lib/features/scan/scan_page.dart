@@ -10,15 +10,21 @@ import '../../core/constants/api_constants.dart';
 import '../../core/services/api_client.dart';
 import '../../core/services/pending_scan_service.dart';
 import '../../core/services/tag_fifo_service.dart';
+import '../../core/services/truck_session.dart';
 import '../../shared/app_colors.dart';
 import '../../shared/format.dart';
 import '../../shared/widgets/camera_overlay.dart';
 import '../../shared/widgets/result_panel.dart';
 import '../../shared/route_observer.dart';
 import '../pairing/pair_guard.dart';
+import 'truck_widgets.dart';
 
 // State global untuk menyimpan kondisi flash agar persisten antar halaman
 bool globalFlashEnabled = false;
+
+/// Scan berhasil sejak Beranda terakhir memuat riwayat dari server. Tanpa ini
+/// jumlah hari ini mundur ke angka lama saat riwayat gagal dimuat (offline).
+int scannedSinceHistory = 0;
 
 /// Dibawa dari Beranda supaya panel bisa menyebut jumlah scan hari ini.
 class ScanPageArgs {
@@ -30,9 +36,12 @@ class ScanPageArgs {
   const ScanPageArgs({this.todayCount, this.lastScan});
 }
 
-/// Scan kedatangan. Kamera selalu aktif: hasil tampil di panel bawah dan
-/// label box berikutnya langsung bisa discan. Hanya scan gagal yang
-/// menghentikan kamera sampai operator menekan "Scan ulang".
+/// Scan kedatangan, dikelompokkan per truck: kamera baru terbuka setelah nopol
+/// diisi, dan nopol berlaku sampai operator menekan "Selesai".
+///
+/// Kamera selalu aktif: hasil tampil di panel bawah dan label box berikutnya
+/// langsung bisa discan. Yang menghentikannya hanya scan gagal (sampai "Scan
+/// ulang") dan pertanyaan soal truck (sampai dijawab).
 class ScanPage extends StatefulWidget {
   const ScanPage({super.key, this.cameraBuilder, this.clock = DateTime.now});
 
@@ -75,7 +84,8 @@ class _Outcome {
   String get qty => text('quantity').isEmpty ? '' : formatQty(text('quantity'));
 }
 
-class _ScanPageState extends State<ScanPage> with RouteAware {
+class _ScanPageState extends State<ScanPage>
+    with RouteAware, WidgetsBindingObserver {
   final _guard = PairGuard();
   MobileScannerController? _camera;
 
@@ -84,6 +94,18 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
 
   /// Scan terakhir gagal: menunggu operator menekan "Scan ulang".
   bool _stopped = false;
+
+  /// Null: nopol belum diisi, kamera tidak dibuka.
+  TruckSession? _truck;
+  bool _truckLoaded = false;
+
+  /// Truck yang baru saja diselesaikan, disebut di halaman isi nopol.
+  TruckSession? _finished;
+  String _nik = '';
+
+  /// Pertanyaan soal truck sedang tampil: scan berhenti sampai dijawab.
+  bool _asking = false;
+  Timer? _reminder;
 
   _Outcome? _outcome;
   bool _tagHint = false;
@@ -98,9 +120,8 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
   @override
   void initState() {
     super.initState();
-    if (widget.cameraBuilder == null) {
-      _camera = MobileScannerController(torchEnabled: globalFlashEnabled);
-    }
+    WidgetsBinding.instance.addObserver(this);
+    _loadTruck();
     PendingScanService.changes.addListener(_loadPending);
     PendingScanService.lastSent.addListener(_onSentLater);
     _loadPending();
@@ -112,7 +133,7 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
     if (_argsRead) return;
     _argsRead = true;
     final route = ModalRoute.of(context);
-    if (route != null) appRouteObserver.subscribe(this, route);
+    if (route is PageRoute) appRouteObserver.subscribe(this, route);
     final args = route?.settings.arguments;
     if (args is ScanPageArgs) {
       _count = args.todayCount ?? 0;
@@ -123,7 +144,9 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     appRouteObserver.unsubscribe(this);
+    _reminder?.cancel();
     _hintTimer?.cancel();
     PendingScanService.changes.removeListener(_loadPending);
     PendingScanService.lastSent.removeListener(_onSentLater);
@@ -145,8 +168,116 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
     setState(() {
       _outcome = done;
       _count++;
+      scannedSinceHistory++;
       _lastScan = '${done.part} · ${formatHm(done.at)}';
     });
+  }
+
+  // ── Truck ───────────────────────────────────────────────────────────────
+
+  Future<void> _loadTruck() async {
+    final prefs = await SharedPreferences.getInstance();
+    _nik = prefs.getString('nik') ?? prefs.getString('email') ?? '';
+    final saved = await TruckSession.load(_nik);
+    if (!mounted) return;
+    setState(() => _truckLoaded = true);
+    if (saved != null) _openTruck(saved);
+  }
+
+  void _startTruck(String nopol) {
+    final truck = TruckSession.start(
+      nik: _nik,
+      nopol: nopol,
+      now: widget.clock(),
+    );
+    truck.save();
+    _openTruck(truck);
+  }
+
+  void _openTruck(TruckSession truck) {
+    setState(() {
+      _truck = truck;
+      _outcome = null;
+      _stopped = false;
+      if (widget.cameraBuilder == null) {
+        _camera = MobileScannerController(torchEnabled: globalFlashEnabled);
+      }
+    });
+    _checkReminder();
+  }
+
+  Future<void> _closeTruck(TruckSession truck) async {
+    await TruckSession.clear();
+    if (!mounted) return;
+    setState(() {
+      _truck = null;
+      _finished = truck;
+      _outcome = null;
+      _stopped = false;
+    });
+    await _disposeCamera();
+  }
+
+  /// Kamera berhenti membaca selama [question] belum dijawab.
+  Future<bool?> _ask(Future<bool?> Function() question) async {
+    _reminder?.cancel();
+    setState(() => _asking = true);
+    final answer = await question();
+    if (mounted) setState(() => _asking = false);
+    return answer;
+  }
+
+  Future<void> _finishTruck() async {
+    final truck = _truck;
+    if (truck == null || _busy || _asking) return;
+    final done = await _ask(() async {
+      final queue = await PendingScanService.getAll();
+      if (!mounted) return null;
+      return showFinishTruck(
+        context,
+        truck,
+        unsent: queue.where((e) => e['nopol'] == truck.nopol).length,
+      );
+    });
+    if (!mounted) return;
+    done == true ? await _closeTruck(truck) : _checkReminder();
+  }
+
+  /// Tanyakan truck bila sudah waktunya, atau jadwalkan. Selama menunggu
+  /// server, bertanya, atau tertutup halaman lain dilewati; dipanggil lagi
+  /// setelahnya.
+  void _checkReminder() {
+    _reminder?.cancel();
+    final truck = _truck;
+    if (!mounted || truck == null || _busy || _asking) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    final wait = truck.remindAt.difference(widget.clock());
+    if (wait > Duration.zero) {
+      _reminder = Timer(wait, _checkReminder);
+    } else {
+      _askStillHere(truck);
+    }
+  }
+
+  Future<void> _askStillHere(TruckSession truck) async {
+    HapticFeedback.vibrate();
+    SystemSound.play(SystemSoundType.alert);
+    final still = await _ask(
+      () => showTruckReminder(context, truck, now: widget.clock()),
+    );
+    // Null: dialog hilang tanpa dijawab (mis. sesi habis). Truck tetap ada.
+    if (!mounted || still == null) return;
+    if (!still) return _closeTruck(truck);
+    final confirmed = truck.confirm(widget.clock());
+    confirmed.save();
+    setState(() => _truck = confirmed);
+    _checkReminder();
+  }
+
+  /// Timer tidak bisa diandalkan selama HP terkunci: cek lagi saat dibuka.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _checkReminder();
   }
 
   // ── Kamera ──────────────────────────────────────────────────────────────
@@ -161,7 +292,7 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
     // Dicek sebelum _busy supaya kode yang masih di depan kamera tetap
     // tercatat terlihat dan tidak diproses ulang begitu server menjawab.
     final fresh = labels.where((c) => _guard.isNew(c, now)).toList();
-    if (_busy || _stopped) return;
+    if (_truck == null || _busy || _stopped || _asking) return;
 
     if (labels.isEmpty) {
       if (codes.any(TagFifoService.isTag)) _showTagHint();
@@ -181,6 +312,7 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
   }
 
   Future<void> _process(String barcode) async {
+    final truck = _truck!;
     HapticFeedback.selectionClick();
     setState(() {
       _busy = true;
@@ -188,19 +320,27 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
       _outcome = _Outcome(_Status.checking, barcode);
     });
 
-    final outcome = await _scan(barcode);
+    final outcome = await _scan(barcode, truck.nopol);
+    // Dihitung per barcode, jadi scan ulang label yang sama tidak dobel.
+    final counted =
+        outcome.status == _Status.success || outcome.status == _Status.saved
+        ? truck.withBarcode(barcode)
+        : truck;
+    if (counted != truck) await counted.save();
     if (!mounted) return;
     setState(() {
       _busy = false;
+      _truck = counted;
       _outcome = outcome;
-      _stopped = outcome?.status == _Status.failed;
-      if (outcome?.status == _Status.success) {
+      _stopped = outcome.status == _Status.failed;
+      if (outcome.status == _Status.success) {
         _count++;
-        _lastScan = '${outcome!.part} · ${formatHm(outcome.at)}';
+        scannedSinceHistory++;
+        _lastScan = '${outcome.part} · ${formatHm(outcome.at)}';
       }
     });
 
-    switch (outcome?.status) {
+    switch (outcome.status) {
       case _Status.success:
         HapticFeedback.mediumImpact();
       case _Status.duplicate || _Status.saved:
@@ -211,6 +351,7 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
       default:
         break;
     }
+    _checkReminder();
   }
 
   /// "Scan ulang" setelah gagal. Label yang sama boleh langsung dicoba lagi.
@@ -258,6 +399,8 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
     _camera?.start().catchError((Object e) {
       debugPrint('[ScanPage] start kamera gagal: $e');
     });
+    // Navigator masih memproses pop: dialog baru boleh dibuka setelahnya.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkReminder());
   }
 
   Future<void> _openHistory() => Navigator.pushNamed(context, '/history');
@@ -285,11 +428,10 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
     'Bila tetap gagal, hubungi IT.',
   ];
 
-  /// Null bila sesi habis (ApiClient sudah mengarahkan ke /login).
-  Future<_Outcome?> _scan(String barcode) async {
-    final prefs = await SharedPreferences.getInstance();
-    final nik = prefs.getString('nik') ?? prefs.getString('email') ?? '';
-    debugPrint('[ScanPage] scan barcode=$barcode | nik=$nik');
+  Future<_Outcome> _scan(String barcode, String nopol) async {
+    final nik = _nik;
+    var savedReason = 'Belum terkirim, tidak ada sinyal';
+    debugPrint('[ScanPage] scan barcode=$barcode | nik=$nik | nopol=$nopol');
 
     // ── ONLINE DULU: coba ambil data dari server ──────────────────────────
     try {
@@ -315,9 +457,9 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
           barcode: barcode,
           nik: nik,
           qty: labelbox['quantity']?.toString() ?? '',
+          nopol: nopol,
           labelboxData: labelbox,
         );
-        if (result.unauthorized) return null;
         if (result.isSuccess) {
           return _Outcome(_Status.success, barcode, data: labelbox);
         }
@@ -352,7 +494,8 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
         steps: _notFoundSteps,
       );
     } on UnauthorizedException {
-      return null;
+      // ApiClient sudah mengarahkan ke /login; scannya jangan sampai hilang.
+      savedReason = _sessionExpired;
     } on ApiResponseException catch (e) {
       debugPrint(
         '[ScanPage] ✗ get-labelbox endpoint return HTML HTTP ${e.statusCode}',
@@ -370,6 +513,9 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
     } on TimeoutException catch (e) {
       debugPrint('[ScanPage] ✗ Timeout: $e');
       // Lanjut ke fallback cache
+    } on http.ClientException catch (e) {
+      debugPrint('[ScanPage] ✗ Koneksi terputus: $e');
+      // Lanjut ke fallback cache
     } catch (e) {
       debugPrint('[ScanPage] ✗ Error tidak terduga: $e');
       return _Outcome(
@@ -383,11 +529,11 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
 
     // ── OFFLINE FALLBACK: simpan barcode ke pending cache ─────────────────
     debugPrint('[ScanPage] Offline – menyimpan barcode ke pending cache');
-    await PendingScanService.add(barcode: barcode, nik: nik);
+    await PendingScanService.add(barcode: barcode, nik: nik, nopol: nopol);
     return _Outcome(
       _Status.saved,
       barcode,
-      subtitle: 'Belum terkirim, tidak ada sinyal',
+      subtitle: savedReason,
     );
   }
 
@@ -401,6 +547,8 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
     return null;
   }
 
+  static const _sessionExpired = 'Sesi habis, dikirim setelah login';
+
   /// Lama menunggu POST sebelum dilanjutkan di latar belakang.
   static const _handoffAfter = Duration(seconds: 12);
 
@@ -408,6 +556,7 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
     required String barcode,
     required String nik,
     required String qty,
+    required String nopol,
     Map<String, dynamic>? labelboxData,
   }) async {
     debugPrint(
@@ -416,7 +565,12 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
 
     // ── ONLINE DULU: kirim ke server ─────────────────────────────────────
     try {
-      final payload = {'barcode': barcode, 'nik': nik, 'qty': qty};
+      final payload = {
+        'barcode': barcode,
+        'nik': nik,
+        'qty': qty,
+        'nopol': nopol,
+      };
       debugPrint('[ScanPage] POST scan-labelbox payload: $payload');
 
       final request = ApiClient.post(
@@ -437,6 +591,7 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
           barcode: barcode,
           nik: nik,
           qty: qty,
+          nopol: nopol,
           labelboxData: labelboxData,
         );
         PendingScanService.track(barcode, request);
@@ -480,9 +635,16 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
             : msg,
       );
     } on UnauthorizedException {
+      await PendingScanService.add(
+        barcode: barcode,
+        nik: nik,
+        qty: qty,
+        nopol: nopol,
+        labelboxData: labelboxData,
+      );
       return const _ScanResult(
         message: 'Sesi habis. Silakan login ulang.',
-        unauthorized: true,
+        queuedReason: _sessionExpired,
       );
     } on SocketException catch (e) {
       // ── OFFLINE FALLBACK: simpan ke pending cache ───────────────────────
@@ -493,6 +655,7 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
         barcode: barcode,
         nik: nik,
         qty: qty,
+        nopol: nopol,
         labelboxData: labelboxData,
       );
       return const _ScanResult(
@@ -506,11 +669,26 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
         barcode: barcode,
         nik: nik,
         qty: qty,
+        nopol: nopol,
         labelboxData: labelboxData,
       );
       return const _ScanResult(
         message: 'Koneksi timeout. Data disimpan lokal.',
         queuedReason: 'Belum terkirim, koneksi timeout',
+      );
+    } on http.ClientException catch (e) {
+      // Bisa sudah diproses server; pengiriman ulang dari antrean memastikannya.
+      debugPrint('[ScanPage] ✗ Koneksi terputus: $e');
+      await PendingScanService.add(
+        barcode: barcode,
+        nik: nik,
+        qty: qty,
+        nopol: nopol,
+        labelboxData: labelboxData,
+      );
+      return const _ScanResult(
+        message: 'Koneksi terputus. Data disimpan lokal.',
+        queuedReason: 'Koneksi terputus, dikirim ulang nanti',
       );
     } catch (e) {
       debugPrint('[ScanPage] ✗ Error tidak terduga: $e');
@@ -571,6 +749,7 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
 
   @override
   Widget build(BuildContext context) {
+    final truck = _truck;
     return PopScope(
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) _disposeCamera();
@@ -580,32 +759,49 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
         appBar: AppBar(
           title: const Text('Scan Kedatangan'),
           actions: [
-            IconButton(
-              tooltip: 'Senter',
-              icon: Icon(
-                globalFlashEnabled
-                    ? Icons.flashlight_on_rounded
-                    : Icons.flashlight_off_rounded,
+            if (truck != null)
+              IconButton(
+                tooltip: 'Senter',
+                icon: Icon(
+                  globalFlashEnabled
+                      ? Icons.flashlight_on_rounded
+                      : Icons.flashlight_off_rounded,
+                ),
+                onPressed: _toggleTorch,
               ),
-              onPressed: _toggleTorch,
-            ),
             const SizedBox(width: 4),
           ],
         ),
-        body: Column(
-          children: [
-            Expanded(child: _buildCamera()),
-            _buildPanel(context),
-          ],
-        ),
+        body: truck == null
+            ? (_truckLoaded
+                  ? NopolForm(finished: _finished, onSubmit: _startTruck)
+                  : const ColoredBox(
+                      color: AppColors.background,
+                      child: SizedBox.expand(),
+                    ))
+            : Column(
+                children: [
+                  TruckBar(truck: truck, onFinish: _busy ? null : _finishTruck),
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (context, c) => Column(
+                        children: [
+                          Expanded(child: _buildCamera()),
+                          _buildPanel(c.maxHeight),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
       ),
     );
   }
 
   Widget _buildCamera() {
     final overlay = CameraOverlay(
-      dimmed: _stopped,
-      pill: _stopped
+      dimmed: _stopped || _asking,
+      pill: _stopped || _asking
           ? const CameraPill.stopped('Kamera berhenti')
           : _tagHint
           ? const CameraPill.warning(
@@ -632,7 +828,8 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
     );
   }
 
-  Widget _buildPanel(BuildContext context) {
+  /// [available]: tinggi di bawah baris nopol, untuk kamera dan panel.
+  Widget _buildPanel(double available) {
     final o = _outcome;
     final content = switch (o?.status) {
       null => _readyPanel(),
@@ -646,7 +843,7 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
     return ConstrainedBox(
       constraints: BoxConstraints(
         // Kamera berhenti saat gagal, jadi panel boleh lebih tinggi.
-        maxHeight: MediaQuery.sizeOf(context).height * (failed ? 0.75 : 0.62),
+        maxHeight: available * (failed ? 0.85 : 0.68),
       ),
       child: SheetSurface(
         child: SafeArea(
@@ -847,7 +1044,6 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
             if (supplier.isNotEmpty) InfoItem('Supplier', supplier),
           ],
         ),
-        CountRow(count: '$_count', label: _countLabel),
       ],
     );
   }
@@ -875,7 +1071,6 @@ class _ScanPageState extends State<ScanPage> with RouteAware {
           'Tidak dikirim ulang ke SAP.',
           style: TextStyle(fontSize: 14, color: AppColors.textSecondary),
         ),
-        CountRow(count: '$_count', label: _countLabel),
       ],
     );
   }
@@ -982,13 +1177,11 @@ class _ScanResult {
 
   /// Masuk antrean offline; isinya alasan singkat untuk operator.
   final String? queuedReason;
-  final bool unauthorized;
 
   const _ScanResult({
     this.isSuccess = false,
     required this.message,
     this.alreadyDone = false,
     this.queuedReason,
-    this.unauthorized = false,
   });
 }

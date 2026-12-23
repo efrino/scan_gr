@@ -13,7 +13,7 @@ class PairMessage {
       'TAG ini milik label box lain. Cari TAG FIFO yang benar, lalu scan lagi.',
     ),
     'ALREADY_PAIRED' => PairMessage(
-      'Sudah dikawinkan',
+      'Sudah dicocokkan',
       r.text('paired_at').isEmpty
           ? r.message
           : 'Oleh ${r.text('paired_name').isEmpty ? '-' : r.text('paired_name')}, '
@@ -21,7 +21,7 @@ class PairMessage {
     ),
     'NOT_SCANNED' => const PairMessage(
       'Belum scan kedatangan',
-      'Scan label box ini di menu Scan Kedatangan dulu, baru dikawinkan.',
+      'Scan label box ini di menu Scan Kedatangan dulu, baru dicocokkan.',
     ),
     'NOT_PRINTED' => const PairMessage(
       'TAG FIFO belum dicetak',
@@ -29,7 +29,7 @@ class PairMessage {
     ),
     'NOT_MATERIAL' => const PairMessage(
       'Tidak perlu TAG FIFO',
-      'Part ini bertipe CKD, jadi tidak perlu dikawinkan.',
+      'Part ini bertipe CKD, jadi tidak perlu dicocokkan.',
     ),
     'NOT_IN_MASTER' => PairMessage(
       'Part belum terdaftar',
@@ -57,11 +57,11 @@ class PairMessage {
     ),
     TagFifoResult.unavailable => const PairMessage(
       'Fitur belum aktif',
-      'Pengawinan TAG FIFO belum aktif di server. Hubungi IT.',
+      'Pencocokan TAG FIFO belum aktif di server. Hubungi IT.',
     ),
     TagFifoResult.network => const PairMessage(
       'Tidak ada koneksi',
-      'Periksa jaringan, lalu tekan Coba lagi. Pengawinan tidak disimpan di HP, jadi harus terkirim sekarang.',
+      'Periksa jaringan, lalu tekan Coba lagi. Pencocokan tidak disimpan di HP, jadi harus terkirim sekarang.',
     ),
     TagFifoResult.serverError => const PairMessage(
       'Server bermasalah',

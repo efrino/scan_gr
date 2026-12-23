@@ -11,7 +11,7 @@ import '../../shared/app_theme.dart';
 import '../../shared/format.dart';
 import '../../shared/widgets/app_drawer.dart';
 import '../../shared/widgets/result_panel.dart';
-import '../scan/scan_page.dart' show ScanPageArgs;
+import '../scan/scan_page.dart' show ScanPageArgs, scannedSinceHistory;
 import 'scan_choice_card.dart';
 
 class HomePage extends StatefulWidget {
@@ -45,6 +45,10 @@ class _HomePageState extends State<HomePage> {
   /// Null bila belum diketahui (belum dimuat, offline, atau fitur belum aktif).
   int? _arrivedToday;
   int? _pairedToday;
+
+  int? get _todayCount => _arrivedToday == null
+      ? null
+      : _arrivedToday! + scannedSinceHistory;
 
   /// Label box yang sudah discan, terbaru dulu.
   List<Map<String, dynamic>> _arrivals = [];
@@ -101,7 +105,7 @@ class _HomePageState extends State<HomePage> {
       route,
       arguments: route == '/scan'
           ? ScanPageArgs(
-              todayCount: _arrivedToday,
+              todayCount: _todayCount,
               lastScan: latest == null || at == null
                   ? null
                   : '${latest['material'] ?? '-'} · ${formatWhen(at)}',
@@ -209,6 +213,7 @@ class _HomePageState extends State<HomePage> {
     );
     final now = DateTime.now();
     _arrivals = scanned;
+    scannedSinceHistory = 0;
     _arrivedToday = scanned
         .where((e) => isSameDay(parseDate(e['date_scanned'])!, now))
         .length;
@@ -242,7 +247,7 @@ class _HomePageState extends State<HomePage> {
         _Activity(
           (p['material'] ?? '-').toString(),
           [
-            'Pengawinan',
+            'Pencocokan',
             if ((p['lokasi'] ?? '').toString().isNotEmpty)
               'Simpan di ${p['lokasi']}'
             else if ((p['job_no'] ?? '').toString().isNotEmpty)
@@ -362,19 +367,19 @@ class _HomePageState extends State<HomePage> {
               title: 'Scan Kedatangan',
               description: 'Barang datang dari supplier',
               icon: Icons.local_shipping_outlined,
-              footer: _arrivedToday == null
+              footer: _todayCount == null
                   ? null
-                  : '$_arrivedToday label box hari ini',
+                  : '$_todayCount label box hari ini',
               onTap: () => _open('/scan'),
             ),
             const SizedBox(height: 12),
             ScanChoiceCard(
-              title: 'Scan Pengawinan',
+              title: 'Scan Pencocokan',
               description: 'Label box + TAG FIFO',
               icon: Icons.link_rounded,
               footer: _pairedToday == null
                   ? null
-                  : '$_pairedToday dikawinkan hari ini',
+                  : '$_pairedToday dicocokkan hari ini',
               onTap: () => _open('/pair'),
             ),
             const SizedBox(height: 16),
@@ -486,7 +491,7 @@ class _HomePageState extends State<HomePage> {
                           _Kind.pending => const StatusChip.warning(
                             'Belum terkirim',
                           ),
-                          _Kind.paired => const StatusChip.success('Dikawinkan'),
+                          _Kind.paired => const StatusChip.success('Dicocokkan'),
                         },
                       ],
                     ),

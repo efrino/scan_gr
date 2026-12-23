@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- HTTP (cleartext) hanya diizinkan ke server lokal fallback. -->
+    <!-- HTTP (cleartext) hanya diizinkan ke IP LAN server utama. -->
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">192.168.10.157</domain>
     </domain-config>

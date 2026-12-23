@@ -36,7 +36,7 @@ class TagFifoResult {
   String text(String key) => data[key]?.toString().trim() ?? '';
 }
 
-/// Pengawinan label box ↔ TAG FIFO. Butuh server di setiap langkah, jadi tidak
+/// Pencocokan label box ↔ TAG FIFO. Butuh server di setiap langkah, jadi tidak
 /// masuk antrean offline seperti scan kedatangan.
 class TagFifoService {
   TagFifoService._();

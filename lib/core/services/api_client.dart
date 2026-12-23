@@ -35,8 +35,13 @@ class ApiClient {
   static final navigatorKey = GlobalKey<NavigatorState>();
 
   // HTTP client yang melewati verifikasi sertifikat SSL yang kedaluwarsa.
+  // Di luar jaringan kantor IP server tidak menjawab sama sekali. Gagal
+  // menyambung dibatasi sebentar dan berupa SocketException, jadi POST pun aman
+  // pindah ke cadangan (belum ada yang terkirim).
   static http.Client _client = IOClient(
-    HttpClient()..badCertificateCallback = (cert, host, port) => true,
+    HttpClient()
+      ..connectionTimeout = const Duration(seconds: 4)
+      ..badCertificateCallback = (cert, host, port) => true,
   );
 
   @visibleForTesting
@@ -122,8 +127,8 @@ class ApiClient {
   // ── POST ──────────────────────────────────────────────────────────────────
 
   /// POST tidak idempoten: jika server utama timeout atau 5xx, request bisa saja
-  /// sudah diproses (mis. GR ke SAP), jadi tidak diulang ke server lokal.
-  /// Pindah ke server lokal hanya jika server utama tidak terjangkau.
+  /// sudah diproses (mis. GR ke SAP), jadi tidak diulang ke server cadangan.
+  /// Pindah ke cadangan hanya jika server utama tidak terjangkau.
   /// [timeout] untuk endpoint lambat seperti scan-labelbox yang menunggu SAP.
   static Future<http.Response> post(
     Uri uri, {
@@ -154,7 +159,7 @@ class ApiClient {
 
   // ── Fallback server ───────────────────────────────────────────────────────
 
-  /// Batas waktu per server. Total (utama + lokal) harus di bawah timeout
+  /// Batas waktu per server. Total (utama + cadangan) harus di bawah timeout
   /// pemanggil (GET 15 detik, POST 20 detik di ScanPage).
   static const _primaryTimeout = Duration(seconds: 6);
   static const _fallbackTimeout = Duration(seconds: 8);
@@ -162,15 +167,15 @@ class ApiClient {
   /// Batas waktu POST bawaan. Endpoint yang menunggu SAP bisa lebih dari 10 detik.
   static const postTimeout = Duration(seconds: 45);
 
-  /// Setelah server utama gagal, request berikutnya langsung ke server lokal
+  /// Setelah server utama gagal, request berikutnya langsung ke cadangan
   /// selama durasi ini. Tanpa ini, tiap request (termasuk tiap item antrian)
   /// harus menunggu timeout server utama dulu.
   static const _primaryCooldown = Duration(seconds: 60);
   static DateTime? _primaryDownUntil;
 
   /// Kirim ke server utama dulu. Jika gagal jaringan, timeout, atau 5xx,
-  /// ulangi request yang sama ke server lokal. Untuk request tidak idempoten
-  /// hanya gagal jaringan yang diulang; timeout dan 5xx dikembalikan ke pemanggil.
+  /// ulangi request yang sama ke cadangan. Untuk request tidak idempoten
+  /// hanya gagal menyambung yang diulang; sisanya dikembalikan ke pemanggil.
   static Future<http.Response> _withFallback(
     String method,
     Uri uri,
@@ -195,30 +200,45 @@ class ApiClient {
           return response;
         }
         debugPrint(
-          '[ApiClient] ⚠ server utama ${response.statusCode}, coba server lokal',
+          '[ApiClient] ⚠ server utama ${response.statusCode}, coba server cadangan',
         );
       } on SocketException catch (e) {
-        if (fallbackUri == null) rethrow;
+        if (fallbackUri == null || (!idempotent && _brokeAfterConnect(e))) {
+          rethrow;
+        }
         debugPrint(
-          '[ApiClient] ⚠ server utama tidak terjangkau ($e), coba server lokal',
+          '[ApiClient] ⚠ server utama tidak terjangkau ($e), coba server cadangan',
         );
       } on TimeoutException {
         if (fallbackUri == null || !idempotent) rethrow;
-        debugPrint('[ApiClient] ⚠ server utama timeout, coba server lokal');
+        debugPrint('[ApiClient] ⚠ server utama timeout, coba server cadangan');
       } on http.ClientException catch (e) {
-        if (fallbackUri == null) rethrow;
-        debugPrint('[ApiClient] ⚠ server utama error ($e), coba server lokal');
+        // Terputus setelah tersambung: request bisa sudah diproses server.
+        if (fallbackUri == null || !idempotent) rethrow;
+        debugPrint('[ApiClient] ⚠ server utama error ($e), coba server cadangan');
       }
       _primaryDownUntil = DateTime.now().add(_primaryCooldown);
     }
 
-    debugPrint('[ApiClient] $method (lokal) → $fallbackUri');
-    final response = await send(fallbackUri).timeout(fallbackTimeout);
+    debugPrint('[ApiClient] $method (cadangan) → $fallbackUri');
+    final http.Response response;
+    try {
+      response = await send(fallbackUri).timeout(fallbackTimeout);
+    } catch (_) {
+      // Cadangan juga gagal (mis. internet putus): request berikutnya coba
+      // server utama lagi, tidak menunggu jeda habis.
+      _primaryDownUntil = null;
+      rethrow;
+    }
     _logResponse(response, fallbackUri);
     return response;
   }
 
-  /// Ganti prefix server utama dengan server lokal. Null jika uri bukan
+  /// EPIPE, ECONNABORTED, ECONNRESET: sambungan yang sudah jadi lalu terputus.
+  static bool _brokeAfterConnect(SocketException e) =>
+      const {32, 103, 104}.contains(e.osError?.errorCode);
+
+  /// Ganti prefix server utama dengan cadangan. Null jika uri bukan
   /// milik server utama.
   static Uri? _toFallback(Uri uri) {
     final url = uri.toString();

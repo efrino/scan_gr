@@ -8,7 +8,7 @@ import '../../shared/widgets/app_drawer.dart';
 import '../../shared/widgets/result_panel.dart';
 import 'pair_message.dart';
 
-/// Label box yang dikawinkan akun ini, per hari.
+/// Label box yang dicocokkan akun ini, per hari.
 class PairHistoryPage extends StatefulWidget {
   const PairHistoryPage({super.key});
 
@@ -61,7 +61,7 @@ class _PairHistoryPageState extends State<PairHistoryPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Riwayat Pengawinan'),
+        title: const Text('Riwayat Pencocokan'),
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh_rounded),
@@ -153,8 +153,8 @@ class _PairHistoryPageState extends State<PairHistoryPage> {
     if (items.isEmpty) {
       return const StateMessage(
         icon: Icons.link_off_rounded,
-        title: 'Belum ada pengawinan',
-        text: 'Label box yang Anda kawinkan pada tanggal ini tampil di sini.',
+        title: 'Belum ada pencocokan',
+        text: 'Label box yang Anda cocokkan pada tanggal ini tampil di sini.',
       );
     }
     return RefreshIndicator(
@@ -164,7 +164,7 @@ class _PairHistoryPageState extends State<PairHistoryPage> {
         itemCount: items.length + 1,
         separatorBuilder: (_, _) => const SizedBox(height: 10),
         itemBuilder: (_, i) => i == 0
-            ? SectionLabel('${items.length} label box dikawinkan')
+            ? SectionLabel('${items.length} label box dicocokkan')
             : _HistoryTile(item: items[i - 1]),
       ),
     );

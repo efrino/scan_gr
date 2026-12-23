@@ -51,19 +51,21 @@ class AppVersionInfo {
     releaseNotes: j['release_notes'] as String?,
   );
 
-  /// Urutan sumber unduhan: GitHub dulu, lalu server sendiri lewat domain,
-  /// lalu server sendiri lewat IP LAN (jika internet putus).
+  /// Urutan sumber unduhan: GitHub dulu, lalu server sendiri lewat alamat dari
+  /// server, lalu alamat satunya (domain ↔ IP LAN).
   List<String> get downloadUrls {
     final urls = <String>[apkUrl];
     final local = apkUrlLocal;
     if (local != null) {
       urls.add(local);
-      final primaryRoot = _root(ApiConstants.baseUrl);
-      if (local.startsWith(primaryRoot)) {
-        urls.add(
-          _root(ApiConstants.fallbackBaseUrl) +
-              local.substring(primaryRoot.length),
-        );
+      final roots = [
+        _root(ApiConstants.baseUrl),
+        _root(ApiConstants.fallbackBaseUrl),
+      ];
+      for (final (i, root) in roots.indexed) {
+        if (local.startsWith(root)) {
+          urls.add(roots[1 - i] + local.substring(root.length));
+        }
       }
     }
     return urls.toSet().toList();

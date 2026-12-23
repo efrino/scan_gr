@@ -159,6 +159,7 @@ class _HistoryPageState extends State<HistoryPage> {
           'id_box_label',
           'id_delivery',
           'barcode',
+          'nopol',
         ].any((k) => (item[k]?.toString().toLowerCase() ?? '').contains(q));
       }).toList();
     }
@@ -449,6 +450,8 @@ class _HistoryPageState extends State<HistoryPage> {
                 _DetailSection(
                   title: 'Scan',
                   items: [
+                    if (text('nopol').isNotEmpty)
+                      InfoItem('Nopol truck', text('nopol')),
                     InfoItem('Discan oleh', text('scanned_by')),
                     InfoItem(
                       'Waktu scan',
@@ -617,6 +620,7 @@ class _HistoryCard extends StatelessWidget {
     final qty = item['quantity'] ?? item['qty'];
     final meta = [
       if (qty != null && '$qty'.isNotEmpty) '${formatQty(qty)} pcs',
+      if (text('nopol').isNotEmpty) text('nopol'),
       if (text('supplier_name').isNotEmpty) text('supplier_name'),
       if (at != null) formatHm(at),
     ].join(' · ');

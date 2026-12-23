@@ -70,6 +70,7 @@ class PendingScanService {
     required String barcode,
     required String nik,
     String qty = '',
+    String nopol = '',
     Map<String, dynamic>? labelboxData,
   }) async {
     final list = await getAll();
@@ -89,6 +90,8 @@ class PendingScanService {
     };
 
     if (labelboxData != null) entry.addAll(labelboxData);
+    // Setelah addAll: data dari server bisa membawa nopol kosong.
+    entry['nopol'] = nopol;
 
     list.add(entry);
     await _save(list);
@@ -176,6 +179,17 @@ class PendingScanService {
     return null;
   }
 
+  /// Kiriman sebelumnya bisa sudah tercatat walau jawabannya hilang, dan balasan
+  /// SAP untuk label yang sudah discan tidak selalu dikenali [isDone].
+  static Future<bool> _isScanned(String barcode) async {
+    final resp = await ApiClient.get(
+      Uri.parse('${ApiConstants.baseUrl}/scan/get-labelbox')
+          .replace(queryParameters: {'barcode': barcode}),
+    );
+    final labelbox = _extractLabelboxData(jsonDecode(resp.body)['data']);
+    return (labelbox?['is_scanned'] as String?)?.toUpperCase() == 'Y';
+  }
+
   // ── Sync ──────────────────────────────────────────────────────────────────
 
   /// Kirim pending ke server satu per satu.
@@ -245,7 +259,13 @@ class PendingScanService {
           debugPrint('[PendingScanService]   POST scan-labelbox barcode=$barcode | nik=$nik | qty=$qty');
           final postResp = await ApiClient.post(
             Uri.parse('${ApiConstants.baseUrl}/scan/scan-labelbox'),
-            body: jsonEncode({'barcode': barcode, 'nik': nik, 'qty': qty}),
+            body: jsonEncode({
+              'barcode': barcode,
+              'nik': nik,
+              'qty': qty,
+              // Kosong untuk antrean dari versi sebelum ada nopol.
+              'nopol': item['nopol'] as String? ?? '',
+            }),
           );
           debugPrint('[PendingScanService]   POST ← ${postResp.statusCode}');
           debugPrint('[PendingScanService]   body: ${postResp.body}');
@@ -253,7 +273,7 @@ class PendingScanService {
           timeouts = 0;
           // Termasuk balasan "sudah discan/diproses": request sebelumnya ternyata
           // sudah masuk server, jadi bukan error yang perlu diulang.
-          if (isDone(postResp.body)) {
+          if (isDone(postResp.body) || await _isScanned(barcode)) {
             debugPrint('[PendingScanService]   ✓ berhasil/duplikat sync barcode=$barcode → hapus dari cache');
             await remove(barcode);
             lastSent.value = barcode;

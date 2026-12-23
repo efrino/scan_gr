@@ -94,14 +94,46 @@ void main() {
     scan(tag);
     await t.pump(const Duration(milliseconds: 400));
     await t.pump(const Duration(milliseconds: 400));
-    expect(find.text('Berhasil dikawinkan'), findsOneWidget);
+    expect(find.text('Berhasil dicocokkan'), findsOneWidget);
     expect(find.text('RAK A-03'), findsOneWidget);
     expect(jsonDecode(calls.last.body), {'labelbox': id, 'tag': tag});
 
     await t.pump(const Duration(seconds: 3));
     await t.pumpAndSettle();
     expect(find.text('Scan barcode label box'), findsOneWidget);
-    expect(find.text('1 label box selesai dikawinkan'), findsOneWidget);
+    expect(find.text('1 label box selesai dicocokkan'), findsOneWidget);
+  });
+
+  testWidgets('label box terbaca: tanda besar sekilas, tidak menahan TAG', (
+    t,
+  ) async {
+    await open(t, [
+      () => reply(200, 'READY', label()),
+      () => reply(200, 'READY', label()),
+      () => reply(200, 'PAIRED', label(paired: true)),
+    ]);
+    await scanCode(t, id);
+    expect(find.text('Label box terscan'), findsOneWidget);
+    expect(find.text('MMK403049 · 100 pcs'), findsOneWidget);
+
+    // Label box yang masih di depan kamera tidak dianggap salah scan.
+    away(250);
+    scan(id);
+    await t.pump();
+    expect(find.textContaining('Ini bukan TAG FIFO'), findsNothing);
+
+    await t.pump(const Duration(milliseconds: 1500));
+    await t.pumpAndSettle();
+    expect(find.text('Label box terscan'), findsNothing);
+    expect(find.text('Sekarang scan QR di TAG FIFO'), findsOneWidget);
+
+    await t.tap(find.text('Ganti'));
+    await t.pumpAndSettle();
+    away(5000);
+    await scanCode(t, id);
+    expect(find.text('Label box terscan'), findsOneWidget);
+    await scanCode(t, tag);
+    expect(jsonDecode(calls.last.body), {'labelbox': id, 'tag': tag});
   });
 
   testWidgets('label box tidak pernah dianggap TAG, walau discan berulang', (
@@ -109,6 +141,7 @@ void main() {
   ) async {
     await open(t, [() => reply(200, 'READY', label())]);
     await scanCode(t, id);
+    await t.pump(const Duration(seconds: 2)); // tanda "terscan" hilang
     for (final ms in [250, 250, 5000, 60000]) {
       away(ms);
       scan(id);
@@ -194,20 +227,20 @@ void main() {
     await t.tap(find.text('Coba lagi'));
     await t.pump(const Duration(milliseconds: 400));
     await t.pump(const Duration(milliseconds: 400));
-    expect(find.text('Berhasil dikawinkan'), findsOneWidget);
+    expect(find.text('Berhasil dicocokkan'), findsOneWidget);
     await t.pump(const Duration(seconds: 3));
     await t.pumpAndSettle();
   });
 
-  testWidgets('sudah dikawinkan orang lain bukan dianggap sukses', (t) async {
+  testWidgets('sudah dicocokkan orang lain bukan dianggap sukses', (t) async {
     await open(t, [
       () => reply(200, 'READY', label()),
       () => reply(409, 'ALREADY_PAIRED', label(paired: true, by: 'G.9224')),
     ]);
     await scanCode(t, id);
     await scanCode(t, tag);
-    expect(find.text('Sudah dikawinkan'), findsOneWidget);
-    expect(find.text('Berhasil dikawinkan'), findsNothing);
+    expect(find.text('Sudah dicocokkan'), findsOneWidget);
+    expect(find.text('Berhasil dicocokkan'), findsNothing);
   });
 
   testWidgets('label box dan TAG terlihat bersamaan: dipakai yang ditunggu', (
@@ -236,7 +269,7 @@ void main() {
     scan(tag);
     await t.pump(const Duration(milliseconds: 100));
     await t.pump(const Duration(milliseconds: 2450));
-    await t.tap(find.text('Kawinkan label box berikutnya'));
+    await t.tap(find.text('Cocokkan label box berikutnya'));
     for (var i = 0; i < 100; i++) {
       await t.pump(const Duration(milliseconds: 20));
     }

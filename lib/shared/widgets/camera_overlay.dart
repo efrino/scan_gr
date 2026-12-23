@@ -168,6 +168,79 @@ class CameraOverlay extends StatelessWidget {
   }
 }
 
+/// Tanda sekilas menutupi kamera: sesuatu berhasil terbaca. Terlihat dari
+/// jarak lengan, tidak menahan scan berikutnya.
+class ScanFlash extends StatelessWidget {
+  final String title;
+  final String detail;
+  final String next;
+
+  const ScanFlash({
+    super.key,
+    required this.title,
+    required this.detail,
+    required this.next,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: Semantics(
+        liveRegion: true,
+        child: Container(
+          color: AppColors.success,
+          alignment: Alignment.center,
+          padding: const EdgeInsets.all(20),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 112,
+                  height: 112,
+                  decoration: const BoxDecoration(
+                    color: Colors.white,
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.check_rounded,
+                    color: AppColors.success,
+                    size: 80,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  title,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 28,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  detail,
+                  style: const TextStyle(color: Colors.white, fontSize: 18),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  next,
+                  style: const TextStyle(
+                    color: AppColors.onSuccessMuted,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _CornersPainter extends CustomPainter {
   const _CornersPainter(this.color);
   final Color color;
