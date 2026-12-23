@@ -1,7 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/constants/api_constants.dart';
 import '../../core/services/api_client.dart';
+import '../../core/services/pending_scan_service.dart';
+import '../app_colors.dart';
+import '../app_theme.dart';
+import '../format.dart';
+import 'result_panel.dart';
 
 class AppDrawer extends StatefulWidget {
   const AppDrawer({super.key});
@@ -12,6 +18,9 @@ class AppDrawer extends StatefulWidget {
 
 class _AppDrawerState extends State<AppDrawer> {
   String _username = 'User';
+  String _email = '';
+  String _nik = '';
+  String _version = '';
 
   @override
   void initState() {
@@ -21,203 +30,370 @@ class _AppDrawerState extends State<AppDrawer> {
 
   Future<void> _loadUser() async {
     final prefs = await SharedPreferences.getInstance();
-    if (mounted) {
-      setState(() {
-        _username = prefs.getString('username') ?? 'User';
-      });
-    }
+    final pkg = await PackageInfo.fromPlatform();
+    if (!mounted) return;
+    setState(() {
+      _username = prefs.getString('username') ?? 'User';
+      _email = prefs.getString('email') ?? '';
+      _nik = prefs.getString('nik') ?? '';
+      _version = 'v${pkg.version} (${pkg.buildNumber})';
+    });
   }
 
-  void _handleLogout(BuildContext context) async {
-    final bool? confirm = await showDialog<bool>(
+  Future<void> _handleLogout(BuildContext context) async {
+    final pending = await PendingScanService.count();
+    if (!context.mounted) return;
+    final confirm = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Konfirmasi Logout', style: TextStyle(fontWeight: FontWeight.bold)),
-        content: const Text('Apakah Anda yakin ingin keluar?'),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Batal'),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(context, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.red,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-            ),
-            child: const Text('Keluar'),
-          ),
-        ],
-      ),
+      builder: (context) => _LogoutDialog(pending: pending),
     );
+    if (confirm != true) return;
 
-    if (confirm == true) {
-      final prefs = await SharedPreferences.getInstance();
-      final token = prefs.getString('token');
+    final prefs = await SharedPreferences.getInstance();
+    final token = prefs.getString('token');
 
-      if (token != null && token.isNotEmpty) {
-        try {
-          debugPrint('[Drawer] POST logout → ${ApiConstants.baseUrl}/logout');
-          await ApiClient.post(
-            Uri.parse('${ApiConstants.baseUrl}/logout'),
-          );
-          debugPrint('[Drawer] ✓ logout berhasil di server');
-        } catch (e) {
-          // Abaikan error jaringan saat logout, tetap bersihkan sesi lokal
-          debugPrint('[Drawer] ✗ Logout API Error (sesi lokal tetap dihapus): $e');
-        }
+    if (token != null && token.isNotEmpty) {
+      try {
+        debugPrint('[Drawer] POST logout → ${ApiConstants.baseUrl}/logout');
+        await ApiClient.post(Uri.parse('${ApiConstants.baseUrl}/logout'));
+        debugPrint('[Drawer] ✓ logout berhasil di server');
+      } catch (e) {
+        // Abaikan error jaringan saat logout, tetap bersihkan sesi lokal
+        debugPrint('[Drawer] ✗ Logout API Error (sesi lokal tetap dihapus): $e');
       }
+    }
 
-      await prefs.remove('token');
-      await prefs.remove('role');
-      await prefs.remove('username');
-      await prefs.remove('email');
-      await prefs.remove('company');
-      await prefs.remove('nik'); // ← penting: hapus juga NIK
+    // Antrean offline sengaja tidak dihapus: dikirim setelah login lagi.
+    await prefs.remove('token');
+    await prefs.remove('role');
+    await prefs.remove('username');
+    await prefs.remove('email');
+    await prefs.remove('company');
+    await prefs.remove('nik'); // ← penting: hapus juga NIK
 
-      debugPrint('[Drawer] sesi lokal dihapus → redirect ke /login');
+    debugPrint('[Drawer] sesi lokal dihapus → redirect ke /login');
 
-      if (context.mounted) {
-        Navigator.pushReplacementNamed(context, '/login'); // clear stack
-      }
+    if (context.mounted) {
+      Navigator.pushReplacementNamed(context, '/login'); // clear stack
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final currentRoute = ModalRoute.of(context)?.settings.name;
+    final padding = MediaQuery.paddingOf(context);
 
     return Drawer(
+      width: 304,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.horizontal(right: Radius.circular(20)),
+      ),
+      clipBehavior: Clip.antiAlias,
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          DrawerHeader(
-            padding: EdgeInsets.zero,
-            margin: EdgeInsets.zero,
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                colors: [Colors.red, Colors.blue],
-                stops: [0.33, 1.0],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.all(16.0),
-              child: SizedBox(
-                width: double.infinity,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.end,
+          Container(
+            color: AppColors.navy,
+            padding: EdgeInsets.fromLTRB(20, 22 + padding.top, 20, 20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
                   children: [
-                    const CircleAvatar(
-                      radius: 28,
-                      backgroundColor: Colors.white,
-                      child: Icon(Icons.person, size: 32, color: Colors.blue),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      _username.toUpperCase(),
-                      style: const TextStyle(
+                    Container(
+                      width: 32,
+                      height: 32,
+                      padding: const EdgeInsets.all(2),
+                      decoration: BoxDecoration(
                         color: Colors.white,
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
+                        borderRadius: BorderRadius.circular(8),
                       ),
+                      child: Image.asset('assets/images/ico.png'),
                     ),
+                    const SizedBox(width: 10),
                     const Text(
                       'GR Scanner',
                       style: TextStyle(
-                        color: Colors.white70,
-                        fontSize: 14,
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
                   ],
                 ),
-              ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Container(
+                      width: 48,
+                      height: 48,
+                      alignment: Alignment.center,
+                      decoration: const BoxDecoration(
+                        color: AppColors.navyRaised,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Text(
+                        initials(_username),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _username,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 17,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (_email.isNotEmpty)
+                            Text(
+                              _email,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: AppColors.onNavyMuted,
+                                fontSize: 13,
+                              ),
+                            ),
+                          if (_nik.isNotEmpty)
+                            Text(
+                              'NIK $_nik',
+                              style: const TextStyle(
+                                color: AppColors.onNavyMuted,
+                                fontFamily: AppColors.mono,
+                                fontSize: 12,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
           Expanded(
             child: ListView(
-              padding: const EdgeInsets.only(top: 8),
+              padding: const EdgeInsets.all(12),
               children: [
-                _buildMenuItem(
-                  context,
-                  icon: Icons.home,
+                _MenuItem(
+                  icon: Icons.home_outlined,
                   title: 'Beranda',
                   route: '/home',
                   currentRoute: currentRoute,
                 ),
-                _buildMenuItem(
-                  context,
-                  icon: Icons.history,
-                  title: 'Riwayat',
+                _MenuItem(
+                  icon: Icons.local_shipping_outlined,
+                  title: 'Riwayat Kedatangan',
                   route: '/history',
+                  currentRoute: currentRoute,
+                ),
+                _MenuItem(
+                  icon: Icons.link_rounded,
+                  title: 'Riwayat Pencocokan',
+                  route: '/pair-history',
                   currentRoute: currentRoute,
                 ),
               ],
             ),
           ),
           const Divider(),
-          SafeArea(
-            top: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-              child: SizedBox(
-                width: double.infinity,
-                child: ElevatedButton.icon(
-                  onPressed: () => _handleLogout(context),
-                  icon: const Icon(Icons.logout_rounded, size: 20),
-                  label: const Text(
-                    'Logout',
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.red.shade600,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    elevation: 2,
-                  ),
-                ),
-              ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+            child: _Tile(
+              icon: Icons.logout_rounded,
+              title: 'Keluar',
+              onTap: () => _handleLogout(context),
+            ),
+          ),
+          Padding(
+            padding: EdgeInsets.fromLTRB(26, 0, 26, 16 + padding.bottom),
+            child: Text(
+              'GR Scanner $_version',
+              style: const TextStyle(fontSize: 12, color: AppColors.textMuted),
             ),
           ),
         ],
       ),
     );
   }
+}
 
-  Widget _buildMenuItem(
-    BuildContext context, {
-    required IconData icon,
-    required String title,
-    required String route,
-    String? currentRoute,
-  }) {
+class _MenuItem extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String route;
+  final String? currentRoute;
+
+  const _MenuItem({
+    required this.icon,
+    required this.title,
+    required this.route,
+    this.currentRoute,
+  });
+
+  @override
+  Widget build(BuildContext context) {
     final isSelected = currentRoute == route;
-    return ListTile(
-      leading: Icon(icon, color: isSelected ? Colors.blue.shade800 : Colors.blue),
-      title: Text(
-        title,
-        style: TextStyle(
-          fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
-          color: isSelected ? Colors.blue.shade800 : Colors.black87,
-        ),
-      ),
+    return _Tile(
+      icon: icon,
+      title: title,
       selected: isSelected,
-      selectedTileColor: Colors.blue.shade50,
       onTap: () {
         Navigator.pop(context); // close drawer
-        if (!isSelected) {
-          Navigator.pushReplacementNamed(context, route);
+        if (isSelected) return;
+        // Selalu satu Beranda di dasar tumpukan; halaman lain di atasnya.
+        // pushReplacement dulu menumpuk Beranda ganda dan halaman scan lama.
+        final nav = Navigator.of(context);
+        if (route == '/home') {
+          nav.pushNamedAndRemoveUntil('/home', (_) => false);
+        } else {
+          nav.pushNamedAndRemoveUntil(route, ModalRoute.withName('/home'));
         }
       },
+    );
+  }
+}
+
+class _Tile extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _Tile({
+    required this.icon,
+    required this.title,
+    required this.onTap,
+    this.selected = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final color = selected ? AppColors.action : AppColors.textStrong;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Material(
+        color: selected ? AppColors.actionTint : Colors.transparent,
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(12),
+          child: SizedBox(
+            height: 52,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: Row(
+                children: [
+                  Icon(icon, color: color, size: 22),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: TextStyle(
+                        fontSize: 16,
+                        color: color,
+                        fontWeight: selected
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LogoutDialog extends StatelessWidget {
+  final int pending;
+  const _LogoutDialog({required this.pending});
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: Colors.white,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 20),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'Keluar dari akun?',
+              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 14),
+            const Text(
+              'Anda perlu login lagi sebelum bisa scan.',
+              style: TextStyle(fontSize: 15, color: AppColors.textSecondary),
+            ),
+            if (pending > 0) ...[
+              const SizedBox(height: 14),
+              NoteBox(
+                warning: true,
+                child: Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(
+                        text: '$pending scan belum terkirim',
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      const TextSpan(
+                        text:
+                            ' tetap tersimpan di HP dan dikirim setelah Anda login lagi.',
+                      ),
+                    ],
+                  ),
+                  style: const TextStyle(fontSize: 14),
+                ),
+              ),
+            ],
+            const SizedBox(height: 18),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: const Text('Batal'),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: () => Navigator.pop(context, true),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppColors.navy,
+                      minimumSize: const Size.fromHeight(52),
+                      textStyle: const TextStyle(
+                        fontFamily: appFont,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    child: const Text('Keluar'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

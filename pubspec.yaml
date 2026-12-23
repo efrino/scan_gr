@@ -2,13 +2,15 @@ name: scan_gr
 description: "A new Flutter project."
 publish_to: "none"
 
-version: 1.0.2+3
+version: 1.0.9+10
 
 environment:
   sdk: ^3.10.0
 
 dependencies:
   flutter:
+    sdk: flutter
+  flutter_localizations:
     sdk: flutter
 
   cupertino_icons: ^1.0.8
@@ -34,10 +36,12 @@ dev_dependencies:
 flutter_launcher_icons:
   android: true
   ios: false
-  image_path: "assets/images/maj-gold.jpg"
+  # Sumber ikon (desain ulang 21 Des 2026): logo di kotak putih, latar navy.
+  image_path: "assets/icon/icon.png"
   min_sdk_android: 21
-  adaptive_icon_background: "#ffffff"
-  adaptive_icon_foreground: "assets/images/maj-gold.jpg"
+  adaptive_icon_background: "#0F2747"
+  adaptive_icon_foreground: "assets/icon/icon_foreground.png"
+  adaptive_icon_foreground_inset: 0
 
 flutter:
   uses-material-design: true

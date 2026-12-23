@@ -1,13 +1,18 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'core/services/api_client.dart';
 import 'core/services/notification_service.dart';
 import 'features/splash/splash_screen.dart';
 import 'features/auth/login_page.dart';
 import 'features/home/home_page.dart';
+import 'features/pairing/pair_history_page.dart';
+import 'features/pairing/pair_page.dart';
 import 'features/scan/scan_page.dart';
 import 'features/history/history_page.dart';
 import 'features/update/update_gate.dart';
+import 'shared/app_theme.dart';
+import 'shared/route_observer.dart';
 
 void main() {
   // Log memuat token & data user, jadi dimatikan di build release.
@@ -25,12 +30,14 @@ class MyApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: 'Mekar Armada Jaya',
+      title: 'GR Scanner',
+      // Pemilih tanggal, tooltip, dll. berbahasa Indonesia.
+      locale: const Locale('id'),
+      supportedLocales: const [Locale('id')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
       navigatorKey: ApiClient.navigatorKey, // ← wajib agar redirect 401 bekerja
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.blue),
-        useMaterial3: true,
-      ),
+      navigatorObservers: [appRouteObserver],
+      theme: buildAppTheme(),
       // Cek versi & ajakan update di atas semua halaman.
       builder: (context, child) =>
           UpdateGate(child: child!),
@@ -41,6 +48,8 @@ class MyApp extends StatelessWidget {
         '/home': (context) => const HomePage(),
         '/scan': (context) => const ScanPage(),
         '/history': (context) => const HistoryPage(),
+        '/pair': (context) => const PairPage(),
+        '/pair-history': (context) => const PairHistoryPage(),
       },
     );
   }

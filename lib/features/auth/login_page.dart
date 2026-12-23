@@ -2,12 +2,15 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/constants/api_constants.dart';
 import '../../core/services/api_client.dart';
 import '../../core/services/app_update_service.dart';
 import '../../core/services/notification_service.dart';
 import '../../core/services/pending_scan_service.dart';
+import '../../shared/app_colors.dart';
+import '../../shared/widgets/result_panel.dart';
 
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
@@ -25,8 +28,12 @@ class _LoginPageState extends State<LoginPage> {
   bool obscure = true;
   String? _errorMsg;
 
-  /// Penjelasan saat sesi berakhir dari server, termasuk antrian yang aman.
-  String? _sessionNotice;
+  /// Ditolak server (email/password salah): kolom password diberi garis merah.
+  bool _credentialError = false;
+
+  /// Sesi berakhir dari server: jumlah antrian yang tetap aman di HP.
+  int? _expiredPending;
+  String _version = '';
 
   @override
   void initState() {
@@ -34,15 +41,12 @@ class _LoginPageState extends State<LoginPage> {
     if (ApiClient.sessionExpired) {
       ApiClient.sessionExpired = false;
       PendingScanService.count().then((n) {
-        if (!mounted) return;
-        setState(() {
-          _sessionNotice = n > 0
-              ? 'Sesi berakhir, silakan login lagi. $n scan tersimpan di '
-                    'perangkat dan akan dikirim setelah login.'
-              : 'Sesi berakhir, silakan login lagi.';
-        });
+        if (mounted) setState(() => _expiredPending = n);
       });
     }
+    PackageInfo.fromPlatform().then((p) {
+      if (mounted) setState(() => _version = 'v${p.version} (${p.buildNumber})');
+    });
   }
 
   @override
@@ -52,18 +56,30 @@ class _LoginPageState extends State<LoginPage> {
     super.dispose();
   }
 
+  void _clearError(String _) {
+    if (_errorMsg == null && !_credentialError) return;
+    setState(() {
+      _errorMsg = null;
+      _credentialError = false;
+    });
+  }
+
   Future<void> handleLogin() async {
     final email = emailController.text.trim();
     final password = passwordController.text.trim();
 
     if (email.isEmpty || password.isEmpty) {
-      setState(() => _errorMsg = 'Username dan password wajib diisi');
+      setState(() {
+        _errorMsg = 'Email dan password wajib diisi.';
+        _credentialError = false;
+      });
       return;
     }
 
     setState(() {
       isLoading = true;
       _errorMsg = null;
+      _credentialError = false;
     });
 
     // ── Endpoint: POST /api/login  ────────────────────────────────────────
@@ -100,6 +116,7 @@ class _LoginPageState extends State<LoginPage> {
         setState(() {
           isLoading = false;
           _errorMsg = msg;
+          _credentialError = true;
         });
         debugPrint('[Login] ✗ gagal: $msg');
         return;
@@ -178,302 +195,185 @@ class _LoginPageState extends State<LoginPage> {
 
   @override
   Widget build(BuildContext context) {
+    final top = MediaQuery.paddingOf(context).top;
     return Scaffold(
-      body: Container(
-        width: double.infinity,
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            colors: [Colors.blue.shade900, Colors.blue.shade500],
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-          ),
-        ),
-        child: SafeArea(
-          child: Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(horizontal: 24.0),
+      backgroundColor: Colors.white,
+      body: LayoutBuilder(
+        builder: (context, constraints) => SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: IntrinsicHeight(
               child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // Logo Perusahaan
                   Container(
-                    padding: const EdgeInsets.all(4),
+                    height: 280 + top,
+                    padding: EdgeInsets.only(top: top),
                     decoration: const BoxDecoration(
-                      color: Colors.white,
-                      shape: BoxShape.circle,
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black26,
-                          blurRadius: 12,
-                          offset: Offset(0, 6),
-                        ),
-                      ],
-                    ),
-                    child: const CircleAvatar(
-                      radius: 50,
-                      backgroundColor: Colors.white,
-                      backgroundImage: AssetImage('assets/images/maj-gold.jpg'),
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-
-                  // Title Aplikasi
-                  const Text(
-                    'Mekar Armada Jaya',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 26,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1.2,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'GR Scanning Process',
-                    style: TextStyle(
-                      color: Colors.white70,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-
-                  const SizedBox(height: 40),
-
-                  // Login Card
-                  Container(
-                    padding: const EdgeInsets.all(28),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(24),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.15),
-                          blurRadius: 25,
-                          offset: const Offset(0, 10),
-                        ),
-                      ],
+                      color: AppColors.navy,
+                      borderRadius: BorderRadius.vertical(
+                        bottom: Radius.circular(28),
+                      ),
                     ),
                     child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Text(
-                          'Login Akun',
+                        Container(
+                          width: 88,
+                          height: 88,
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(22),
+                          ),
+                          child: Image.asset(
+                            'assets/images/ico.png',
+                            semanticLabel: 'Logo New Armada',
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        const Text(
+                          'GR Scanner',
                           style: TextStyle(
-                            fontSize: 22,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.blue.shade900,
-                          ),
-                          textAlign: TextAlign.center,
-                        ),
-                        const SizedBox(height: 32),
-
-                        // Email Field
-                        TextField(
-                          controller: emailController,
-                          keyboardType: TextInputType.emailAddress,
-                          textInputAction: TextInputAction.next,
-                          decoration: InputDecoration(
-                            labelText: 'Email',
-                            prefixIcon: Icon(
-                              Icons.email_outlined,
-                              color: Colors.blue.shade700,
-                            ),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(16),
-                              borderSide: BorderSide(
-                                color: Colors.grey.shade300,
-                              ),
-                            ),
-                            enabledBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(16),
-                              borderSide: BorderSide(
-                                color: Colors.grey.shade300,
-                              ),
-                            ),
-                            focusedBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(16),
-                              borderSide: BorderSide(
-                                color: Colors.blue.shade600,
-                                width: 2,
-                              ),
-                            ),
-                            filled: true,
-                            fillColor: Colors.grey.shade50,
-                            contentPadding: const EdgeInsets.symmetric(
-                              vertical: 18,
-                            ),
+                            color: Colors.white,
+                            fontSize: 26,
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
-
-                        const SizedBox(height: 20),
-
-                        // Password Field
-                        TextField(
-                          controller: passwordController,
-                          obscureText: obscure,
-                          textInputAction: TextInputAction.done,
-                          onSubmitted: (_) => handleLogin(),
-                          decoration: InputDecoration(
-                            labelText: 'Password',
-                            prefixIcon: Icon(
-                              Icons.lock_outline,
-                              color: Colors.blue.shade700,
-                            ),
-                            suffixIcon: IconButton(
-                              icon: Icon(
-                                obscure
-                                    ? Icons.visibility_outlined
-                                    : Icons.visibility_off_outlined,
-                                color: Colors.grey.shade500,
-                              ),
-                              onPressed: () =>
-                                  setState(() => obscure = !obscure),
-                            ),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(16),
-                              borderSide: BorderSide(
-                                color: Colors.grey.shade300,
-                              ),
-                            ),
-                            enabledBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(16),
-                              borderSide: BorderSide(
-                                color: Colors.grey.shade300,
-                              ),
-                            ),
-                            focusedBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(16),
-                              borderSide: BorderSide(
-                                color: Colors.blue.shade600,
-                                width: 2,
-                              ),
-                            ),
-                            filled: true,
-                            fillColor: Colors.grey.shade50,
-                            contentPadding: const EdgeInsets.symmetric(
-                              vertical: 18,
-                            ),
+                        const SizedBox(height: 4),
+                        const Text(
+                          'PT Mekar Armada Jaya',
+                          style: TextStyle(
+                            color: AppColors.onNavyMuted,
+                            fontSize: 14,
                           ),
                         ),
-
-                        if (_sessionNotice != null && _errorMsg == null) ...[
-                          const SizedBox(height: 20),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 12,
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 28, 24, 0),
+                    child: AutofillGroup(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const Text(
+                            'Masuk ke akun Anda',
+                            style: TextStyle(
+                              fontSize: 22,
+                              fontWeight: FontWeight.w700,
                             ),
-                            decoration: BoxDecoration(
-                              color: Colors.orange.shade50,
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: Colors.orange.shade200),
+                          ),
+                          if (_expiredPending != null) ...[
+                            const SizedBox(height: 18),
+                            _SessionNotice(pending: _expiredPending!),
+                          ],
+                          const SizedBox(height: 18),
+                          const _FieldLabel('Email'),
+                          TextField(
+                            controller: emailController,
+                            keyboardType: TextInputType.emailAddress,
+                            textInputAction: TextInputAction.next,
+                            autofillHints: const [AutofillHints.email],
+                            onChanged: _clearError,
+                            style: const TextStyle(fontSize: 16),
+                            decoration: const InputDecoration(
+                              prefixIcon: Icon(Icons.mail_outline_rounded),
                             ),
-                            child: Row(
+                          ),
+                          const SizedBox(height: 18),
+                          const _FieldLabel('Password'),
+                          TextField(
+                            controller: passwordController,
+                            obscureText: obscure,
+                            textInputAction: TextInputAction.done,
+                            autofillHints: const [AutofillHints.password],
+                            onChanged: _clearError,
+                            onSubmitted: (_) => handleLogin(),
+                            style: const TextStyle(fontSize: 16),
+                            decoration: InputDecoration(
+                              prefixIcon: const Icon(Icons.lock_outline_rounded),
+                              suffixIcon: IconButton(
+                                tooltip: obscure
+                                    ? 'Tampilkan password'
+                                    : 'Sembunyikan password',
+                                icon: Icon(
+                                  obscure
+                                      ? Icons.visibility_outlined
+                                      : Icons.visibility_off_outlined,
+                                ),
+                                onPressed: () =>
+                                    setState(() => obscure = !obscure),
+                              ),
+                              enabledBorder: _credentialError
+                                  ? const OutlineInputBorder(
+                                      borderRadius: BorderRadius.all(
+                                        Radius.circular(12),
+                                      ),
+                                      borderSide: BorderSide(
+                                        color: AppColors.danger,
+                                        width: 1.5,
+                                      ),
+                                    )
+                                  : null,
+                            ),
+                          ),
+                          if (_errorMsg != null) ...[
+                            const SizedBox(height: 8),
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Icon(
-                                  Icons.info_outline,
-                                  color: Colors.orange.shade800,
-                                  size: 20,
+                                const Icon(
+                                  Icons.error_outline_rounded,
+                                  color: AppColors.danger,
+                                  size: 18,
                                 ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: Text(
-                                    _sessionNotice!,
-                                    style: TextStyle(
-                                      color: Colors.orange.shade900,
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-
-                        // Error Message
-                        if (_errorMsg != null) ...[
-                          const SizedBox(height: 20),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 12,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.red.shade50,
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: Colors.red.shade200),
-                            ),
-                            child: Row(
-                              children: [
-                                Icon(
-                                  Icons.error_outline,
-                                  color: Colors.red.shade700,
-                                  size: 20,
-                                ),
-                                const SizedBox(width: 10),
+                                const SizedBox(width: 8),
                                 Expanded(
                                   child: Text(
                                     _errorMsg!,
-                                    style: TextStyle(
-                                      color: Colors.red.shade800,
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w500,
+                                    style: const TextStyle(
+                                      fontSize: 14,
+                                      color: AppColors.danger,
                                     ),
                                   ),
                                 ),
                               ],
                             ),
+                          ],
+                          const SizedBox(height: 24),
+                          FilledButton(
+                            onPressed: isLoading ? null : handleLogin,
+                            style: FilledButton.styleFrom(
+                              backgroundColor: AppColors.navy,
+                            ),
+                            child: isLoading
+                                ? const SizedBox.square(
+                                    dimension: 24,
+                                    child: CircularProgressIndicator(
+                                      color: AppColors.navy,
+                                      strokeWidth: 3,
+                                    ),
+                                  )
+                                : const Text('Masuk'),
                           ),
                         ],
-
-                        const SizedBox(height: 32),
-
-                        // Login Button
-                        ElevatedButton(
-                          onPressed: isLoading ? null : handleLogin,
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.blue.shade700,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(vertical: 18),
-                            elevation: 3,
-                            shadowColor: Colors.blue.withValues(alpha: 0.5),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(16),
-                            ),
-                          ),
-                          child: isLoading
-                              ? const SizedBox(
-                                  height: 24,
-                                  width: 24,
-                                  child: CircularProgressIndicator(
-                                    color: Colors.white,
-                                    strokeWidth: 3,
-                                  ),
-                                )
-                              : const Text(
-                                  'Masuk',
-                                  style: TextStyle(
-                                    fontSize: 18,
-                                    fontWeight: FontWeight.bold,
-                                    letterSpacing: 1.5,
-                                  ),
-                                ),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
-
-                  const SizedBox(height: 40),
-
-                  // Footer
-                  const Text(
-                    '© 2026 PT Mekar Armada Jaya',
-                    style: TextStyle(
-                      color: Colors.white60,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
+                  const Spacer(),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
+                    child: Text(
+                      [
+                        '© 2026 PT Mekar Armada Jaya',
+                        if (_version.isNotEmpty) _version,
+                      ].join(' · '),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppColors.textMuted,
+                      ),
                     ),
                   ),
                 ],
@@ -481,6 +381,66 @@ class _LoginPageState extends State<LoginPage> {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _FieldLabel extends StatelessWidget {
+  final String text;
+  const _FieldLabel(this.text);
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Text(
+        text,
+        style: const TextStyle(
+          fontSize: 14,
+          fontWeight: FontWeight.w500,
+          color: AppColors.textStrong,
+        ),
+      ),
+    );
+  }
+}
+
+class _SessionNotice extends StatelessWidget {
+  final int pending;
+  const _SessionNotice({required this.pending});
+
+  @override
+  Widget build(BuildContext context) {
+    return NoteBox(
+      warning: true,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(
+            padding: EdgeInsets.only(top: 1),
+            child: Icon(Icons.schedule_rounded, color: AppColors.warning, size: 20),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text.rich(
+              TextSpan(
+                children: [
+                  const TextSpan(
+                    text: 'Sesi berakhir, silakan login lagi.',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  if (pending > 0)
+                    TextSpan(
+                      text:
+                          ' $pending scan tersimpan di HP dan akan dikirim setelah login.',
+                    ),
+                ],
+              ),
+              style: const TextStyle(fontSize: 14),
+            ),
+          ),
+        ],
       ),
     );
   }

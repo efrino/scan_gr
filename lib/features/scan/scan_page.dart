@@ -9,53 +9,429 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/constants/api_constants.dart';
 import '../../core/services/api_client.dart';
 import '../../core/services/pending_scan_service.dart';
+import '../../core/services/tag_fifo_service.dart';
+import '../../core/services/truck_session.dart';
+import '../../shared/app_colors.dart';
+import '../../shared/format.dart';
+import '../../shared/widgets/camera_overlay.dart';
+import '../../shared/widgets/result_panel.dart';
+import '../../shared/route_observer.dart';
+import '../pairing/pair_guard.dart';
+import 'truck_widgets.dart';
 
 // State global untuk menyimpan kondisi flash agar persisten antar halaman
 bool globalFlashEnabled = false;
 
+/// Scan berhasil sejak Beranda terakhir memuat riwayat dari server. Tanpa ini
+/// jumlah hari ini mundur ke angka lama saat riwayat gagal dimuat (offline).
+int scannedSinceHistory = 0;
+
+/// Dibawa dari Beranda supaya panel bisa menyebut jumlah scan hari ini.
+class ScanPageArgs {
+  final int? todayCount;
+
+  /// `MB232042 · 08:12`
+  final String? lastScan;
+
+  const ScanPageArgs({this.todayCount, this.lastScan});
+}
+
+/// Scan kedatangan, dikelompokkan per truck: kamera baru terbuka setelah nopol
+/// diisi, dan nopol berlaku sampai operator menekan "Selesai".
+///
+/// Kamera selalu aktif: hasil tampil di panel bawah dan label box berikutnya
+/// langsung bisa discan. Yang menghentikannya hanya scan gagal (sampai "Scan
+/// ulang") dan pertanyaan soal truck (sampai dijawab).
 class ScanPage extends StatefulWidget {
-  const ScanPage({super.key});
+  const ScanPage({super.key, this.cameraBuilder, this.clock = DateTime.now});
+
+  /// Pengganti kamera untuk test.
+  @visibleForTesting
+  final Widget Function(void Function(List<String> codes) onCodes)?
+  cameraBuilder;
+
+  @visibleForTesting
+  final DateTime Function() clock;
 
   @override
   State<ScanPage> createState() => _ScanPageState();
 }
 
-class _ScanPageState extends State<ScanPage> {
-  bool _isScanned = false;
-  bool _isLoading = false;
-  final MobileScannerController _scannerController = MobileScannerController();
+enum _Status { checking, success, duplicate, saved, failed }
+
+class _Outcome {
+  final _Status status;
+  final String barcode;
+  final Map<String, dynamic> data;
+  final String title;
+  final String subtitle;
+  final List<String> steps;
+  final DateTime at;
+
+  _Outcome(
+    this.status,
+    this.barcode, {
+    this.data = const {},
+    this.title = '',
+    this.subtitle = '',
+    this.steps = const [],
+  }) : at = DateTime.now();
+
+  String text(String key) => data[key]?.toString().trim() ?? '';
+  String get part => text('material').isEmpty ? barcode : text('material');
+  String get idLabel =>
+      text('id_box_label').isEmpty ? barcode : text('id_box_label');
+  String get qty => text('quantity').isEmpty ? '' : formatQty(text('quantity'));
+}
+
+class _ScanPageState extends State<ScanPage>
+    with RouteAware, WidgetsBindingObserver {
+  final _guard = PairGuard();
+  MobileScannerController? _camera;
+
+  /// Menunggu server: pembacaan kamera diabaikan.
+  bool _busy = false;
+
+  /// Scan terakhir gagal: menunggu operator menekan "Scan ulang".
+  bool _stopped = false;
+
+  /// Null: nopol belum diisi, kamera tidak dibuka.
+  TruckSession? _truck;
+  bool _truckLoaded = false;
+
+  /// Truck yang baru saja diselesaikan, disebut di halaman isi nopol.
+  TruckSession? _finished;
+  String _nik = '';
+
+  /// Pertanyaan soal truck sedang tampil: scan berhenti sampai dijawab.
+  bool _asking = false;
+  Timer? _reminder;
+
+  _Outcome? _outcome;
+  bool _tagHint = false;
+  Timer? _hintTimer;
+
+  int _count = 0;
+  bool _countIsToday = false;
+  String? _lastScan;
+  int _pending = 0;
+  bool _argsRead = false;
 
   @override
   void initState() {
     super.initState();
-    // Tunggu kamera siap menggunakan event listener atau start secara manual
-    _initScanner();
+    WidgetsBinding.instance.addObserver(this);
+    _loadTruck();
+    PendingScanService.changes.addListener(_loadPending);
+    PendingScanService.lastSent.addListener(_onSentLater);
+    _loadPending();
   }
 
-  Future<void> _initScanner() async {
-    try {
-      await _scannerController.start();
-      if (globalFlashEnabled && mounted) {
-        await _scannerController.toggleTorch();
-      }
-    } catch (e) {
-      debugPrint('[ScanPage] Error init scanner: $e');
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_argsRead) return;
+    _argsRead = true;
+    final route = ModalRoute.of(context);
+    if (route is PageRoute) appRouteObserver.subscribe(this, route);
+    final args = route?.settings.arguments;
+    if (args is ScanPageArgs) {
+      _count = args.todayCount ?? 0;
+      _countIsToday = args.todayCount != null;
+      _lastScan = args.lastScan;
     }
   }
 
   @override
   void dispose() {
-    _scannerController.dispose();
+    WidgetsBinding.instance.removeObserver(this);
+    appRouteObserver.unsubscribe(this);
+    _reminder?.cancel();
+    _hintTimer?.cancel();
+    PendingScanService.changes.removeListener(_loadPending);
+    PendingScanService.lastSent.removeListener(_onSentLater);
+    _camera?.dispose();
     super.dispose();
   }
 
-  Future<void> fetchLabelbox(String code) async {
-    setState(() => _isLoading = true);
-    final prefs = await SharedPreferences.getInstance();
-    final nik = prefs.getString('nik') ?? prefs.getString('email') ?? '';
+  Future<void> _loadPending() async {
+    final n = await PendingScanService.count();
+    if (mounted) setState(() => _pending = n);
+  }
 
-    final barcode = code.trim();
-    debugPrint('[ScanPage] fetchLabelbox barcode=$barcode | nik=$nik');
+  /// Scan yang tadi "Tersimpan di HP" ternyata terkirim di latar belakang.
+  void _onSentLater() {
+    final o = _outcome;
+    if (!mounted || o?.status != _Status.saved) return;
+    if (o!.barcode != PendingScanService.lastSent.value) return;
+    final done = _Outcome(_Status.success, o.barcode, data: o.data);
+    setState(() {
+      _outcome = done;
+      _count++;
+      scannedSinceHistory++;
+      _lastScan = '${done.part} · ${formatHm(done.at)}';
+    });
+  }
+
+  // ── Truck ───────────────────────────────────────────────────────────────
+
+  Future<void> _loadTruck() async {
+    final prefs = await SharedPreferences.getInstance();
+    _nik = prefs.getString('nik') ?? prefs.getString('email') ?? '';
+    final saved = await TruckSession.load(_nik);
+    if (!mounted) return;
+    setState(() => _truckLoaded = true);
+    if (saved != null) _openTruck(saved);
+  }
+
+  void _startTruck(String nopol) {
+    final truck = TruckSession.start(
+      nik: _nik,
+      nopol: nopol,
+      now: widget.clock(),
+    );
+    truck.save();
+    _openTruck(truck);
+  }
+
+  void _openTruck(TruckSession truck) {
+    setState(() {
+      _truck = truck;
+      _outcome = null;
+      _stopped = false;
+      if (widget.cameraBuilder == null) {
+        _camera = MobileScannerController(torchEnabled: globalFlashEnabled);
+      }
+    });
+    _checkReminder();
+  }
+
+  Future<void> _closeTruck(TruckSession truck) async {
+    await TruckSession.clear();
+    if (!mounted) return;
+    setState(() {
+      _truck = null;
+      _finished = truck;
+      _outcome = null;
+      _stopped = false;
+    });
+    await _disposeCamera();
+  }
+
+  /// Kamera berhenti membaca selama [question] belum dijawab.
+  Future<bool?> _ask(Future<bool?> Function() question) async {
+    _reminder?.cancel();
+    setState(() => _asking = true);
+    final answer = await question();
+    if (mounted) setState(() => _asking = false);
+    return answer;
+  }
+
+  Future<void> _finishTruck() async {
+    final truck = _truck;
+    if (truck == null || _busy || _asking) return;
+    final done = await _ask(() async {
+      final queue = await PendingScanService.getAll();
+      if (!mounted) return null;
+      return showFinishTruck(
+        context,
+        truck,
+        unsent: queue.where((e) => e['nopol'] == truck.nopol).length,
+      );
+    });
+    if (!mounted) return;
+    done == true ? await _closeTruck(truck) : _checkReminder();
+  }
+
+  /// Tanyakan truck bila sudah waktunya, atau jadwalkan. Selama menunggu
+  /// server, bertanya, atau tertutup halaman lain dilewati; dipanggil lagi
+  /// setelahnya.
+  void _checkReminder() {
+    _reminder?.cancel();
+    final truck = _truck;
+    if (!mounted || truck == null || _busy || _asking) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    final wait = truck.remindAt.difference(widget.clock());
+    if (wait > Duration.zero) {
+      _reminder = Timer(wait, _checkReminder);
+    } else {
+      _askStillHere(truck);
+    }
+  }
+
+  Future<void> _askStillHere(TruckSession truck) async {
+    HapticFeedback.vibrate();
+    SystemSound.play(SystemSoundType.alert);
+    final still = await _ask(
+      () => showTruckReminder(context, truck, now: widget.clock()),
+    );
+    // Null: dialog hilang tanpa dijawab (mis. sesi habis). Truck tetap ada.
+    if (!mounted || still == null) return;
+    if (!still) return _closeTruck(truck);
+    final confirmed = truck.confirm(widget.clock());
+    confirmed.save();
+    setState(() => _truck = confirmed);
+    _checkReminder();
+  }
+
+  /// Timer tidak bisa diandalkan selama HP terkunci: cek lagi saat dibuka.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _checkReminder();
+  }
+
+  // ── Kamera ──────────────────────────────────────────────────────────────
+
+  void _onCodes(List<String> codes) {
+    if (!mounted) return;
+    final now = widget.clock();
+    final labels = [
+      for (final c in codes)
+        if (c.trim().isNotEmpty && !TagFifoService.isTag(c)) c.trim(),
+    ];
+    // Dicek sebelum _busy supaya kode yang masih di depan kamera tetap
+    // tercatat terlihat dan tidak diproses ulang begitu server menjawab.
+    final fresh = labels.where((c) => _guard.isNew(c, now)).toList();
+    if (_truck == null || _busy || _stopped || _asking) return;
+
+    if (labels.isEmpty) {
+      if (codes.any(TagFifoService.isTag)) _showTagHint();
+      return;
+    }
+    if (fresh.isEmpty) return;
+    _guard.remember(fresh.first, now);
+    _process(fresh.first);
+  }
+
+  void _showTagHint() {
+    _hintTimer?.cancel();
+    _hintTimer = Timer(const Duration(milliseconds: 1500), () {
+      if (mounted) setState(() => _tagHint = false);
+    });
+    if (!_tagHint) setState(() => _tagHint = true);
+  }
+
+  Future<void> _process(String barcode) async {
+    final truck = _truck!;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _busy = true;
+      _tagHint = false;
+      _outcome = _Outcome(_Status.checking, barcode);
+    });
+
+    final outcome = await _scan(barcode, truck.nopol);
+    // Dihitung per barcode, jadi scan ulang label yang sama tidak dobel.
+    final counted =
+        outcome.status == _Status.success || outcome.status == _Status.saved
+        ? truck.withBarcode(barcode)
+        : truck;
+    if (counted != truck) await counted.save();
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _truck = counted;
+      _outcome = outcome;
+      _stopped = outcome.status == _Status.failed;
+      if (outcome.status == _Status.success) {
+        _count++;
+        scannedSinceHistory++;
+        _lastScan = '${outcome.part} · ${formatHm(outcome.at)}';
+      }
+    });
+
+    switch (outcome.status) {
+      case _Status.success:
+        HapticFeedback.mediumImpact();
+      case _Status.duplicate || _Status.saved:
+        HapticFeedback.heavyImpact();
+      case _Status.failed:
+        HapticFeedback.vibrate();
+        SystemSound.play(SystemSoundType.alert);
+      default:
+        break;
+    }
+    _checkReminder();
+  }
+
+  /// "Scan ulang" setelah gagal. Label yang sama boleh langsung dicoba lagi.
+  void _resume() {
+    final barcode = _outcome?.barcode;
+    if (barcode != null) _guard.forget(barcode);
+    setState(() {
+      _stopped = false;
+      _outcome = null;
+    });
+  }
+
+  Future<void> _releaseCamera() async {
+    try {
+      await _camera?.stop();
+    } catch (e) {
+      debugPrint('[ScanPage] stop kamera gagal: $e');
+    }
+  }
+
+  /// Halaman ditinggalkan: kamera dilepas sekarang juga. Kalau menunggu
+  /// dispose() (setelah animasi pindah), pelepasannya ikut mematikan kamera
+  /// halaman scan berikutnya yang sudah menyala.
+  Future<void> _disposeCamera() async {
+    final camera = _camera;
+    if (camera == null) return;
+    _camera = null;
+    if (mounted) setState(() {});
+    await WidgetsBinding.instance.endOfFrame;
+    try {
+      await camera.dispose();
+    } catch (e) {
+      debugPrint('[ScanPage] lepas kamera gagal: $e');
+    }
+  }
+
+  // Halaman lain menutupi halaman ini (mis. Riwayat dari "Lihat"): kamera
+  // dilepas, dan baru dinyalakan lagi saat halaman ini kembali di depan.
+  @override
+  void didPushNext() => _releaseCamera();
+
+  @override
+  void didPopNext() {
+    _loadPending();
+    _camera?.start().catchError((Object e) {
+      debugPrint('[ScanPage] start kamera gagal: $e');
+    });
+    // Navigator masih memproses pop: dialog baru boleh dibuka setelahnya.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkReminder());
+  }
+
+  Future<void> _openHistory() => Navigator.pushNamed(context, '/history');
+
+  Future<void> _toggleTorch() async {
+    try {
+      await _camera?.toggleTorch();
+      if (mounted) setState(() => globalFlashEnabled = !globalFlashEnabled);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Kamera belum siap, tunggu sebentar.')),
+      );
+    }
+  }
+
+  // ── Server ──────────────────────────────────────────────────────────────
+
+  static const _notFoundSteps = [
+    'Pastikan label ini dari DO yang sedang diterima.',
+    'Scan ulang dari jarak sekitar 20 cm.',
+  ];
+  static const _serverSteps = [
+    'Scan ulang sekali lagi.',
+    'Bila tetap gagal, hubungi IT.',
+  ];
+
+  Future<_Outcome> _scan(String barcode, String nopol) async {
+    final nik = _nik;
+    var savedReason = 'Belum terkirim, tidak ada sinyal';
+    debugPrint('[ScanPage] scan barcode=$barcode | nik=$nik | nopol=$nopol');
 
     // ── ONLINE DULU: coba ambil data dari server ──────────────────────────
     try {
@@ -71,98 +447,94 @@ class _ScanPageState extends State<ScanPage> {
       debugPrint('[ScanPage]   body: ${response.body}');
 
       final data = jsonDecode(response.body);
-      final labelboxData = _extractLabelboxData(data['data']);
-      if (data['status'] == true && labelboxData != null) {
-        final isScanned =
-            labelboxData['is_scanned']?.toString().toUpperCase() == 'Y';
-        final qty = labelboxData['quantity']?.toString() ?? '';
-
-        if (isScanned) {
-          setState(() => _isLoading = false);
-          _showSnackbar(
-            'Barcode sudah discan sebelumnya',
-            color: Colors.orange,
-          );
-          resetScan();
-          return;
+      final labelbox = _extractLabelboxData(data['data']);
+      if (data['status'] == true && labelbox != null) {
+        if (labelbox['is_scanned']?.toString().toUpperCase() == 'Y') {
+          return _Outcome(_Status.duplicate, barcode, data: labelbox);
         }
 
-        // Langsung POST
         final result = await submitLabelbox(
           barcode: barcode,
           nik: nik,
-          qty: qty,
-          labelboxData: labelboxData,
+          qty: labelbox['quantity']?.toString() ?? '',
+          nopol: nopol,
+          labelboxData: labelbox,
         );
-
-        setState(() => _isLoading = false);
-
         if (result.isSuccess) {
-          await _showSuccessModal(
-            title: 'Berhasil Terscan',
-            material: labelboxData['material']?.toString(),
-            qty: qty,
-          );
-        } else {
-          final isOffline =
-              result.message.toLowerCase().contains('lokal') ||
-              result.message.toLowerCase().contains('offline');
-          _showSnackbar(
-            result.message,
-            color: isOffline ? Colors.orange : Colors.red,
+          return _Outcome(_Status.success, barcode, data: labelbox);
+        }
+        if (result.alreadyDone) {
+          return _Outcome(_Status.duplicate, barcode, data: labelbox);
+        }
+        if (result.queuedReason != null) {
+          return _Outcome(
+            _Status.saved,
+            barcode,
+            data: labelbox,
+            subtitle: result.queuedReason!,
           );
         }
-
-        resetScan();
-        return;
-      } else {
-        setState(() => _isLoading = false);
-        final msg = data['message'] as String? ?? 'Data tidak ditemukan';
-        debugPrint('[ScanPage] ✗ get-labelbox gagal: $msg');
-        _showSnackbar(msg, color: Colors.red);
-        resetScan();
-        return;
+        return _Outcome(
+          _Status.failed,
+          barcode,
+          data: labelbox,
+          title: 'Gagal diproses',
+          subtitle: result.message,
+          steps: _serverSteps,
+        );
       }
+
+      final msg = data['message'] as String? ?? 'Data tidak ditemukan';
+      debugPrint('[ScanPage] ✗ get-labelbox gagal: $msg');
+      return _Outcome(
+        _Status.failed,
+        barcode,
+        title: 'Tidak ditemukan',
+        subtitle: msg,
+        steps: _notFoundSteps,
+      );
     } on UnauthorizedException {
-      setState(() => _isLoading = false);
-      return; // sudah di-redirect ke /login oleh ApiClient
+      // ApiClient sudah mengarahkan ke /login; scannya jangan sampai hilang.
+      savedReason = _sessionExpired;
     } on ApiResponseException catch (e) {
       debugPrint(
         '[ScanPage] ✗ get-labelbox endpoint return HTML HTTP ${e.statusCode}',
       );
-      setState(() => _isLoading = false);
-      _showSnackbar(
-        'Endpoint server tidak ditemukan (HTTP ${e.statusCode})',
-        color: Colors.red,
+      return _Outcome(
+        _Status.failed,
+        barcode,
+        title: 'Server bermasalah',
+        subtitle: 'Endpoint server tidak ditemukan (HTTP ${e.statusCode})',
+        steps: _serverSteps,
       );
-      resetScan();
-      return;
     } on SocketException catch (e) {
       debugPrint('[ScanPage] ✗ SocketException – offline: $e');
       // Lanjut ke fallback cache di bawah
     } on TimeoutException catch (e) {
       debugPrint('[ScanPage] ✗ Timeout: $e');
       // Lanjut ke fallback cache
+    } on http.ClientException catch (e) {
+      debugPrint('[ScanPage] ✗ Koneksi terputus: $e');
+      // Lanjut ke fallback cache
     } catch (e) {
       debugPrint('[ScanPage] ✗ Error tidak terduga: $e');
-      setState(() => _isLoading = false);
-      _showSnackbar('Terjadi kesalahan koneksi ke server', color: Colors.red);
-      resetScan();
-      return;
+      return _Outcome(
+        _Status.failed,
+        barcode,
+        title: 'Gagal terhubung',
+        subtitle: 'Terjadi kesalahan koneksi ke server',
+        steps: _serverSteps,
+      );
     }
 
     // ── OFFLINE FALLBACK: simpan barcode ke pending cache ─────────────────
     debugPrint('[ScanPage] Offline – menyimpan barcode ke pending cache');
-    await PendingScanService.add(
-      barcode: barcode,
-      nik: nik,
-      // Tidak ada labelboxData karena GET pun gagal
+    await PendingScanService.add(barcode: barcode, nik: nik, nopol: nopol);
+    return _Outcome(
+      _Status.saved,
+      barcode,
+      subtitle: savedReason,
     );
-    setState(() => _isLoading = false);
-    if (mounted) {
-      _showSnackbar('Offline. Barcode disimpan di lokal', color: Colors.orange);
-      resetScan();
-    }
   }
 
   /// Server bisa balas `data` sebagai objek tunggal ({"id_box_label": ...})
@@ -175,39 +547,7 @@ class _ScanPageState extends State<ScanPage> {
     return null;
   }
 
-  /// Modal sukses yang menahan kamera agar tidak langsung rescan barcode yang
-  /// sama (mencegah snackbar/GET-POST flicker saat barcode masih di depan kamera).
-  /// Auto-tertutup sendiri, baru setelah itu [resetScan] dipanggil oleh caller.
-  Future<void> _showSuccessModal({
-    required String title,
-    String? material,
-    String? qty,
-  }) async {
-    if (!mounted) return;
-    HapticFeedback.mediumImpact();
-    await showDialog(
-      context: context,
-      barrierDismissible: false,
-      barrierColor: Colors.black54,
-      builder: (_) => _SuccessDialog(title: title, material: material, qty: qty),
-    );
-  }
-
-  void _showSnackbar(String message, {Color color = Colors.blue}) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          message,
-          style: const TextStyle(fontWeight: FontWeight.w600),
-        ),
-        backgroundColor: color,
-        behavior: SnackBarBehavior.floating,
-        duration: const Duration(milliseconds: 1500),
-      ),
-    );
-  }
+  static const _sessionExpired = 'Sesi habis, dikirim setelah login';
 
   /// Lama menunggu POST sebelum dilanjutkan di latar belakang.
   static const _handoffAfter = Duration(seconds: 12);
@@ -216,6 +556,7 @@ class _ScanPageState extends State<ScanPage> {
     required String barcode,
     required String nik,
     required String qty,
+    required String nopol,
     Map<String, dynamic>? labelboxData,
   }) async {
     debugPrint(
@@ -224,7 +565,12 @@ class _ScanPageState extends State<ScanPage> {
 
     // ── ONLINE DULU: kirim ke server ─────────────────────────────────────
     try {
-      final payload = {'barcode': barcode, 'nik': nik, 'qty': qty};
+      final payload = {
+        'barcode': barcode,
+        'nik': nik,
+        'qty': qty,
+        'nopol': nopol,
+      };
       debugPrint('[ScanPage] POST scan-labelbox payload: $payload');
 
       final request = ApiClient.post(
@@ -238,18 +584,20 @@ class _ScanPageState extends State<ScanPage> {
       try {
         response = await request.timeout(_handoffAfter);
       } on TimeoutException {
-        debugPrint('[ScanPage] POST > ${_handoffAfter.inSeconds}s – lanjut di latar belakang');
+        debugPrint(
+          '[ScanPage] POST > ${_handoffAfter.inSeconds}s – lanjut di latar belakang',
+        );
         await PendingScanService.add(
           barcode: barcode,
           nik: nik,
           qty: qty,
+          nopol: nopol,
           labelboxData: labelboxData,
         );
         PendingScanService.track(barcode, request);
-        return _ScanResult(
-          isSuccess: false,
+        return const _ScanResult(
           message: 'Server lambat. Diproses di latar belakang (antrian lokal).',
-          detail: 'Latar belakang · barcode=$barcode',
+          queuedReason: 'Server lambat, dikirim di latar belakang',
         );
       }
 
@@ -271,34 +619,32 @@ class _ScanPageState extends State<ScanPage> {
       // sempat timeout di client padahal sudah diproses server). Bersihkan sisa
       // cache lokal untuk barcode ini supaya tidak nyangkut & diulang terus.
       final lowerMsg = msg.toLowerCase();
-      if (!isSuccess &&
+      final alreadyDone =
+          !isSuccess &&
           (lowerMsg.contains('sudah discan') ||
-              lowerMsg.contains('sudah diproses'))) {
-        await PendingScanService.remove(barcode);
-      }
+              lowerMsg.contains('sudah diproses'));
+      if (alreadyDone) await PendingScanService.remove(barcode);
 
       return _ScanResult(
         isSuccess: isSuccess,
+        alreadyDone: alreadyDone,
         message: msg.isEmpty
             ? (isSuccess
                   ? 'GR berhasil diproses.'
                   : 'Gagal mengirim data ke SAP.')
             : msg,
-        detail: _buildSapDetail(
-          httpStatus: response.statusCode,
-          barcode: barcode,
-          nik: nik,
-          qty: qty,
-          params: data['params'],
-          source: data['source'],
-          errors: data['errors'],
-        ),
       );
     } on UnauthorizedException {
+      await PendingScanService.add(
+        barcode: barcode,
+        nik: nik,
+        qty: qty,
+        nopol: nopol,
+        labelboxData: labelboxData,
+      );
       return const _ScanResult(
-        isSuccess: false,
         message: 'Sesi habis. Silakan login ulang.',
-        detail: 'Token tidak valid (401)',
+        queuedReason: _sessionExpired,
       );
     } on SocketException catch (e) {
       // ── OFFLINE FALLBACK: simpan ke pending cache ───────────────────────
@@ -309,13 +655,13 @@ class _ScanPageState extends State<ScanPage> {
         barcode: barcode,
         nik: nik,
         qty: qty,
+        nopol: nopol,
         labelboxData: labelboxData,
       );
-      return _ScanResult(
-        isSuccess: false,
+      return const _ScanResult(
         message:
             'Tidak ada koneksi. Data disimpan lokal dan akan dikirim saat online.',
-        detail: 'Mode offline · barcode=$barcode disimpan ke pending cache',
+        queuedReason: 'Belum terkirim, tidak ada sinyal',
       );
     } on TimeoutException catch (e) {
       debugPrint('[ScanPage] ✗ Timeout: $e');
@@ -323,42 +669,31 @@ class _ScanPageState extends State<ScanPage> {
         barcode: barcode,
         nik: nik,
         qty: qty,
+        nopol: nopol,
         labelboxData: labelboxData,
       );
-      return _ScanResult(
-        isSuccess: false,
+      return const _ScanResult(
         message: 'Koneksi timeout. Data disimpan lokal.',
-        detail: 'Timeout · barcode=$barcode',
+        queuedReason: 'Belum terkirim, koneksi timeout',
+      );
+    } on http.ClientException catch (e) {
+      // Bisa sudah diproses server; pengiriman ulang dari antrean memastikannya.
+      debugPrint('[ScanPage] ✗ Koneksi terputus: $e');
+      await PendingScanService.add(
+        barcode: barcode,
+        nik: nik,
+        qty: qty,
+        nopol: nopol,
+        labelboxData: labelboxData,
+      );
+      return const _ScanResult(
+        message: 'Koneksi terputus. Data disimpan lokal.',
+        queuedReason: 'Koneksi terputus, dikirim ulang nanti',
       );
     } catch (e) {
       debugPrint('[ScanPage] ✗ Error tidak terduga: $e');
-      return _ScanResult(
-        isSuccess: false,
-        message: 'Terjadi kesalahan koneksi ke server.',
-        detail: '${e.runtimeType}: $e',
-      );
+      return const _ScanResult(message: 'Terjadi kesalahan koneksi ke server.');
     }
-  }
-
-  String _buildSapDetail({
-    required int httpStatus,
-    required String barcode,
-    required String nik,
-    required String qty,
-    dynamic params,
-    dynamic source,
-    dynamic errors,
-  }) {
-    final lines = <String>[
-      'HTTP $httpStatus · POST scan-labelbox',
-      'Barcode : $barcode',
-      'NIK     : $nik',
-      'QTY     : $qty',
-      if (source != null) 'Source  : $source',
-      if (params != null) 'Params  : $params',
-      if (errors != null) 'Errors  : $errors',
-    ];
-    return lines.join('\n');
   }
 
   /// Coba parse JSON dulu; jika gagal, parse PHP var_dump format sebagai fallback.
@@ -410,379 +745,425 @@ class _ScanPageState extends State<ScanPage> {
     return result;
   }
 
-  void resetScan() {
-    setState(() {
-      _isScanned = false;
-    });
-  }
+  // ── Tampilan ────────────────────────────────────────────────────────────
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      extendBodyBehindAppBar: true,
-      appBar: AppBar(
-        title: const Text(
-          'Scan Labelbox',
-          style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white),
-        ),
-        centerTitle: true,
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        iconTheme: const IconThemeData(color: Colors.white),
-        actions: [
-          IconButton(
-            icon: Icon(
-              globalFlashEnabled ? Icons.flash_on : Icons.flash_off,
-              color: Colors.white,
-            ),
-            onPressed: () async {
-              try {
-                await _scannerController.toggleTorch();
-                if (mounted) {
-                  setState(() {
-                    globalFlashEnabled = !globalFlashEnabled;
-                  });
-                }
-              } catch (e) {
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Kamera belum siap, tunggu sebentar.'),
-                      behavior: SnackBarBehavior.floating,
-                      backgroundColor: Colors.orange,
-                    ),
-                  );
-                }
-              }
-            },
-          ),
-        ],
-      ),
-      body: Stack(
-        children: [
-          MobileScanner(
-            controller: _scannerController,
-            onDetect: (capture) {
-              if (_isScanned) return;
-              final barcodes = capture.barcodes;
-              if (barcodes.isNotEmpty) {
-                final barcode = barcodes.first;
-                if (barcode.rawValue != null) {
-                  setState(() => _isScanned = true);
-                  fetchLabelbox(barcode.rawValue!);
-                }
-              }
-            },
-          ),
-
-          // Scan frame overlay
-          _ScanOverlay(),
-
-          // Loading overlay
-          if (_isLoading)
-            Container(
-              color: Colors.black54,
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const CircularProgressIndicator(
-                      color: Colors.white,
-                      strokeWidth: 3,
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      'Mengambil data...',
-                      style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.9),
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
+    final truck = _truck;
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) _disposeCamera();
+      },
+      child: Scaffold(
+        backgroundColor: AppColors.camera,
+        appBar: AppBar(
+          title: const Text('Scan Kedatangan'),
+          actions: [
+            if (truck != null)
+              IconButton(
+                tooltip: 'Senter',
+                icon: Icon(
+                  globalFlashEnabled
+                      ? Icons.flashlight_on_rounded
+                      : Icons.flashlight_off_rounded,
                 ),
+                onPressed: _toggleTorch,
               ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-// ─── Success Modal ────────────────────────────────────────────────────────────
-
-class _SuccessDialog extends StatefulWidget {
-  final String title;
-  final String? material;
-  final String? qty;
-
-  const _SuccessDialog({required this.title, this.material, this.qty});
-
-  @override
-  State<_SuccessDialog> createState() => _SuccessDialogState();
-}
-
-class _SuccessDialogState extends State<_SuccessDialog> {
-  @override
-  void initState() {
-    super.initState();
-    Future.delayed(const Duration(milliseconds: 1400), () {
-      if (mounted) Navigator.of(context).pop();
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Dialog(
-      backgroundColor: Colors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 64,
-              height: 64,
-              decoration: BoxDecoration(
-                color: Colors.green.shade50,
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                Icons.check_circle_rounded,
-                color: Colors.green.shade600,
-                size: 48,
-              ),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              widget.title,
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-            ),
-            if (widget.material != null || widget.qty != null) ...[
-              const SizedBox(height: 6),
-              Text(
-                [
-                  if (widget.material != null) widget.material,
-                  if (widget.qty != null) 'Qty: ${widget.qty}',
-                ].join(' · '),
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 13, color: Colors.grey.shade600),
-              ),
-            ],
+            const SizedBox(width: 4),
           ],
         ),
+        body: truck == null
+            ? (_truckLoaded
+                  ? NopolForm(finished: _finished, onSubmit: _startTruck)
+                  : const ColoredBox(
+                      color: AppColors.background,
+                      child: SizedBox.expand(),
+                    ))
+            : Column(
+                children: [
+                  TruckBar(truck: truck, onFinish: _busy ? null : _finishTruck),
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (context, c) => Column(
+                        children: [
+                          Expanded(child: _buildCamera()),
+                          _buildPanel(c.maxHeight),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
       ),
     );
   }
-}
 
-// ─── Scan Frame Overlay ───────────────────────────────────────────────────────
+  Widget _buildCamera() {
+    final overlay = CameraOverlay(
+      dimmed: _stopped || _asking,
+      pill: _stopped || _asking
+          ? const CameraPill.stopped('Kamera berhenti')
+          : _tagHint
+          ? const CameraPill.warning(
+              'Ini TAG FIFO',
+              detail: 'Di sini scan label box-nya',
+            )
+          : const CameraPill('Arahkan kamera ke QR label box'),
+    );
 
-class _ScanOverlay extends StatelessWidget {
-  static const _margin = 28.0;
-  static const _bracketSize = 48.0;
-  static const _bracketThickness = 4.5;
-  static const _bracketColor = Colors.white;
+    final builder = widget.cameraBuilder;
+    if (builder != null) {
+      return Stack(fit: StackFit.expand, children: [builder(_onCodes), overlay]);
+    }
+    final camera = _camera;
+    if (camera == null) return const ColoredBox(color: AppColors.camera);
+    return MobileScanner(
+      controller: camera,
+      onDetect: (capture) => _onCodes([
+        for (final b in capture.barcodes)
+          if (b.rawValue?.trim().isNotEmpty ?? false) b.rawValue!,
+      ]),
+      overlayBuilder: (_, _) => overlay,
+      errorBuilder: (_, _) => const CameraUnavailable(),
+    );
+  }
 
-  @override
-  Widget build(BuildContext context) {
-    final top = MediaQuery.of(context).padding.top;
-    final bottom = MediaQuery.of(context).padding.bottom;
+  /// [available]: tinggi di bawah baris nopol, untuk kamera dan panel.
+  Widget _buildPanel(double available) {
+    final o = _outcome;
+    final content = switch (o?.status) {
+      null => _readyPanel(),
+      _Status.checking => _checkingPanel(o!),
+      _Status.success => _successPanel(o!),
+      _Status.duplicate => _duplicatePanel(o!),
+      _Status.saved => _savedPanel(o!),
+      _Status.failed => _failedPanel(o!),
+    };
+    final failed = o?.status == _Status.failed;
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        // Kamera berhenti saat gagal, jadi panel boleh lebih tinggi.
+        maxHeight: available * (failed ? 0.85 : 0.68),
+      ),
+      child: SheetSurface(
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Semantics(liveRegion: true, child: content),
+                ),
+              ),
+              // Tombol selalu terlihat, tidak ikut tergulir.
+              if (failed)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                  child: FilledButton.icon(
+                    onPressed: _resume,
+                    icon: const Icon(Icons.refresh_rounded),
+                    label: const Text('Scan ulang'),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 
-    return Positioned.fill(
-      child: Stack(
+  String get _countLabel => _countIsToday
+      ? 'label box discan hari ini'
+      : 'label box discan sejak menu ini dibuka';
+
+  Widget _readyPanel() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Gradient atas — jaga keterbacaan AppBar
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            height: 140,
-            child: Container(
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [Colors.black54, Colors.transparent],
-                ),
-              ),
-            ),
-          ),
-
-          // Gradient bawah — area hint text
-          Positioned(
-            bottom: 0,
-            left: 0,
-            right: 0,
-            height: 180,
-            child: Container(
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.bottomCenter,
-                  end: Alignment.topCenter,
-                  colors: [Colors.black54, Colors.transparent],
-                ),
-              ),
-            ),
-          ),
-
-          // ── Corner brackets ──────────────────────────────────────────
-          Positioned(
-            top: top,
-            left: _margin,
-            child: _Corner(
-              isLeft: true,
-              isTop: true,
-              size: _bracketSize,
-              thickness: _bracketThickness,
-              color: _bracketColor,
-            ),
-          ),
-          Positioned(
-            top: top,
-            right: _margin,
-            child: _Corner(
-              isLeft: false,
-              isTop: true,
-              size: _bracketSize,
-              thickness: _bracketThickness,
-              color: _bracketColor,
-            ),
-          ),
-          Positioned(
-            bottom: _margin,
-            left: _margin,
-            child: _Corner(
-              isLeft: true,
-              isTop: false,
-              size: _bracketSize,
-              thickness: _bracketThickness,
-              color: _bracketColor,
-            ),
-          ),
-          Positioned(
-            bottom: _margin,
-            right: _margin,
-            child: _Corner(
-              isLeft: false,
-              isTop: false,
-              size: _bracketSize,
-              thickness: _bracketThickness,
-              color: _bracketColor,
-            ),
-          ),
-
-          // ── Hint text ────────────────────────────────────────────────
-          Positioned(
-            bottom: 48 + bottom,
-            left: 0,
-            right: 0,
-            child: Center(
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 20,
-                  vertical: 10,
-                ),
+          Row(
+            children: [
+              Container(
+                width: 52,
+                height: 52,
+                alignment: Alignment.center,
                 decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.45),
-                  borderRadius: BorderRadius.circular(24),
+                  color: AppColors.actionTint,
+                  borderRadius: BorderRadius.circular(14),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
+                child: Text(
+                  '$_count',
+                  style: const TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.action,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(
-                      Icons.qr_code_scanner_rounded,
-                      color: Colors.white.withValues(alpha: 0.85),
-                      size: 16,
-                    ),
-                    const SizedBox(width: 8),
                     Text(
-                      'Arahkan kamera ke barcode',
-                      style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.9),
+                      _countLabel,
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    if (_lastScan != null)
+                      Text(
+                        'Terakhir: $_lastScan',
+                        style: const TextStyle(
+                          fontSize: 14,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (_pending > 0) ...[
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.only(left: 12, right: 4),
+              decoration: BoxDecoration(
+                color: AppColors.warningTint,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.cloud_upload_outlined,
+                    color: AppColors.warning,
+                    size: 20,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      '$_pending scan belum terkirim',
+                      style: const TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w500,
-                        letterSpacing: 0.2,
+                        color: AppColors.warningText,
+                      ),
+                    ),
+                  ),
+                  _seeButton(),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _seeButton() => TextButton(
+    onPressed: _openHistory,
+    style: TextButton.styleFrom(foregroundColor: AppColors.warningTextStrong),
+    child: const Text('Lihat'),
+  );
+
+  Widget _checkingPanel(_Outcome o) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const SizedBox.square(
+                dimension: 44,
+                child: CircularProgressIndicator(
+                  strokeWidth: 5,
+                  backgroundColor: AppColors.actionTint,
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Memeriksa label box…',
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      o.barcode,
+                      style: const TextStyle(
+                        fontFamily: AppColors.mono,
+                        fontSize: 13,
+                        color: AppColors.textSecondary,
                       ),
                     ),
                   ],
                 ),
               ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          const Text(
+            'Jika server lambat lebih dari 12 detik, scan disimpan di HP dan dikirim di latar belakang.',
+            style: TextStyle(
+              fontSize: 14,
+              height: 1.4,
+              color: AppColors.textSecondary,
             ),
           ),
         ],
       ),
     );
   }
-}
 
-class _Corner extends StatelessWidget {
-  final bool isLeft;
-  final bool isTop;
-  final double size;
-  final double thickness;
-  final Color color;
-
-  const _Corner({
-    required this.isLeft,
-    required this.isTop,
-    required this.size,
-    required this.thickness,
-    required this.color,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: size,
-      height: size,
-      child: CustomPaint(
-        painter: _CornerPainter(
-          isLeft: isLeft,
-          isTop: isTop,
-          thickness: thickness,
-          color: color,
-        ),
+  Widget _successPanel(_Outcome o) {
+    final dn = o.text('id_delivery');
+    final supplier = o.text('supplier_name');
+    return ResultBody(
+      band: ResultBand(
+        tone: ResultTone.success,
+        icon: Icons.check_rounded,
+        title: 'Berhasil discan',
+        subtitle: 'Label box diterima server · ${formatHm(o.at)}',
       ),
+      children: [
+        PartQtyRow(part: o.part, qty: o.qty),
+        InfoRows(
+          items: [
+            InfoItem('ID label box', o.idLabel, mono: true),
+            if (dn.isNotEmpty) InfoItem('No. DN', dn, mono: true),
+            if (supplier.isNotEmpty) InfoItem('Supplier', supplier),
+          ],
+        ),
+      ],
     );
   }
-}
 
-class _CornerPainter extends CustomPainter {
-  final bool isLeft;
-  final bool isTop;
-  final double thickness;
-  final Color color;
-
-  const _CornerPainter({
-    required this.isLeft,
-    required this.isTop,
-    required this.thickness,
-    required this.color,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = thickness
-      ..strokeCap = StrokeCap.round
-      ..style = PaintingStyle.stroke;
-
-    final x = isLeft ? 0.0 : size.width;
-    final y = isTop ? 0.0 : size.height;
-    final dx = isLeft ? size.width : -size.width;
-    final dy = isTop ? size.height : -size.height;
-
-    canvas.drawLine(Offset(x, y), Offset(x + dx, y), paint);
-    canvas.drawLine(Offset(x, y), Offset(x, y + dy), paint);
+  Widget _duplicatePanel(_Outcome o) {
+    final by = o.text('scanned_by');
+    final at = parseDate(o.data['date_scanned']);
+    return ResultBody(
+      band: const ResultBand(
+        tone: ResultTone.warning,
+        icon: Icons.priority_high_rounded,
+        title: 'Sudah discan',
+        subtitle: 'Label box ini sudah discan sebelumnya',
+      ),
+      children: [
+        PartQtyRow(part: o.part, qty: o.qty),
+        InfoRows(
+          items: [
+            InfoItem('ID label box', o.idLabel, mono: true),
+            if (by.isNotEmpty) InfoItem('Discan oleh', by),
+            if (at != null) InfoItem('Waktu', formatDmyHm(at)),
+          ],
+        ),
+        const Text(
+          'Tidak dikirim ulang ke SAP.',
+          style: TextStyle(fontSize: 14, color: AppColors.textSecondary),
+        ),
+      ],
+    );
   }
 
-  @override
-  bool shouldRepaint(_CornerPainter old) =>
-      old.color != color || old.thickness != thickness;
+  Widget _savedPanel(_Outcome o) {
+    final hasData = o.data.isNotEmpty;
+    return ResultBody(
+      band: ResultBand(
+        tone: ResultTone.warning,
+        icon: Icons.cloud_upload_outlined,
+        title: 'Tersimpan di HP',
+        subtitle: o.subtitle,
+      ),
+      children: [
+        if (hasData) PartQtyRow(part: o.part, qty: o.qty),
+        InfoRows(
+          items: [
+            InfoItem(hasData ? 'ID label box' : 'Barcode', o.idLabel, mono: true),
+            InfoItem('Waktu scan', formatHm(o.at)),
+          ],
+        ),
+        const NoteBox(
+          warning: true,
+          child: Text.rich(
+            TextSpan(
+              text: 'Dikirim otomatis saat ada sinyal. Bisa juga lewat tombol ',
+              children: [
+                TextSpan(
+                  text: 'Kirim',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                TextSpan(text: ' di Beranda.'),
+              ],
+            ),
+            style: TextStyle(fontSize: 14),
+          ),
+        ),
+        CountRow(
+          count: '$_pending',
+          label: 'scan belum terkirim',
+          warning: true,
+          trailing: _seeButton(),
+        ),
+      ],
+    );
+  }
+
+  Widget _failedPanel(_Outcome o) {
+    return ResultBody(
+      band: ResultBand(
+        tone: ResultTone.danger,
+        icon: Icons.close_rounded,
+        title: o.title,
+        subtitle: o.subtitle,
+      ),
+      children: [
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Barcode yang terbaca',
+              style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              o.barcode,
+              style: const TextStyle(
+                fontFamily: AppColors.mono,
+                fontSize: 15,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+        NoteBox(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Yang perlu dilakukan',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+              for (final (i, step) in o.steps.indexed) Text('${i + 1}. $step'),
+            ],
+          ),
+        ),
+        const Text(
+          'Kamera berhenti sampai Anda menekan Scan ulang, supaya kesalahan tidak terlewat.',
+          style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
+        ),
+      ],
+    );
+  }
 }
 
 // ─── Scan Result Data ─────────────────────────────────────────────────────────
@@ -790,10 +1171,17 @@ class _CornerPainter extends CustomPainter {
 class _ScanResult {
   final bool isSuccess;
   final String message;
-  final String detail;
+
+  /// Ditolak karena sudah discan/diproses: request sebelumnya ternyata masuk.
+  final bool alreadyDone;
+
+  /// Masuk antrean offline; isinya alasan singkat untuk operator.
+  final String? queuedReason;
+
   const _ScanResult({
-    required this.isSuccess,
+    this.isSuccess = false,
     required this.message,
-    required this.detail,
+    this.alreadyDone = false,
+    this.queuedReason,
   });
 }

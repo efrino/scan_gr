@@ -6,6 +6,8 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import '../../core/services/app_update_service.dart';
 import '../../core/services/pending_scan_service.dart';
+import '../../shared/app_colors.dart';
+import '../../shared/widgets/result_panel.dart';
 
 /// Lapisan di atas seluruh app (dipasang lewat `MaterialApp.builder`).
 /// Cek versi saat app dibuka, saat kembali ke depan, dan berkala selama app
@@ -154,153 +156,242 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final result = _result;
     final show = result != null && _phase != _Phase.idle;
-    final required = result?.kind == UpdateKind.required;
 
     return Stack(
       children: [
         widget.child,
-        if (show) ...[
-          // Wajib update: tutup seluruh layar agar app tidak bisa dipakai.
+        // Layar penuh agar app tidak bisa dipakai saat update wajib; update
+        // opsional bisa ditunda lewat "Nanti".
+        if (show)
           Positioned.fill(
-            child: ModalBarrier(
-              dismissible: false,
-              color: Colors.black.withValues(alpha: required ? 0.85 : 0.5),
-            ),
+            child: _page(context, result, result.kind == UpdateKind.required),
           ),
-          Center(child: _card(context, result, required)),
-        ],
       ],
     );
   }
 
-  Widget _card(BuildContext context, UpdateCheckResult r, bool required) {
-    final theme = Theme.of(context);
+  Widget _page(BuildContext context, UpdateCheckResult r, bool required) {
     final latest = r.latest!;
+    final padding = MediaQuery.paddingOf(context);
+    final notes = latest.releaseNotes ?? '';
 
     return Material(
-      color: Colors.transparent,
-      child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 24),
-        padding: const EdgeInsets.fromLTRB(22, 24, 22, 16),
-        constraints: const BoxConstraints(maxWidth: 420),
-        decoration: BoxDecoration(
-          color: theme.colorScheme.surface,
-          borderRadius: BorderRadius.circular(18),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+      color: Colors.white,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            height: 260 + padding.top,
+            padding: EdgeInsets.fromLTRB(24, padding.top, 24, 0),
+            decoration: const BoxDecoration(
+              color: AppColors.navy,
+              borderRadius: BorderRadius.vertical(bottom: Radius.circular(28)),
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(
-                  required
-                      ? Icons.system_update_rounded
-                      : Icons.new_releases_rounded,
-                  color: required ? Colors.red.shade600 : Colors.blue.shade600,
-                  size: 28,
+                Container(
+                  width: 80,
+                  height: 80,
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(22),
+                  ),
+                  child: const Icon(
+                    Icons.download_rounded,
+                    color: AppColors.navy,
+                    size: 40,
+                  ),
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    required ? 'Update Wajib' : 'Versi Baru Tersedia',
-                    style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                    ),
+                const SizedBox(height: 14),
+                Text(
+                  required ? 'Update wajib' : 'Versi baru tersedia',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 26,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Terpasang ${r.installedName} → terbaru ${latest.versionName}',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: AppColors.onNavyMuted,
+                    fontSize: 15,
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 12),
-            Text(
-              'Terpasang ${r.installedName} → terbaru ${latest.versionName}',
-              style: TextStyle(fontSize: 13, color: Colors.grey.shade700),
+          ),
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: spaced([
+                  if (required)
+                    const Text(
+                      'Versi ini sudah tidak didukung. Update untuk melanjutkan scan.',
+                      style: TextStyle(
+                        fontSize: 17,
+                        height: 1.4,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  if (_phase == _Phase.downloading) _progressCard(),
+                  if (_phase == _Phase.readyToInstall)
+                    const Text(
+                      'Unduhan selesai. Ikuti layar instalasi Android. Jika diminta, '
+                      'izinkan "Instal aplikasi tak dikenal" untuk GR Scanner.',
+                      style: TextStyle(
+                        fontSize: 15,
+                        height: 1.45,
+                        color: AppColors.textStrong,
+                      ),
+                    ),
+                  if (_phase == _Phase.failed)
+                    Text(
+                      _error,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        color: AppColors.danger,
+                      ),
+                    ),
+                  if (notes.isNotEmpty)
+                    NoteBox(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Yang baru',
+                            style: TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(notes, style: const TextStyle(fontSize: 14)),
+                        ],
+                      ),
+                    ),
+                  if (_pending > 0)
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: AppColors.warningTint,
+                        border: Border.all(color: AppColors.warningBorder),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Icon(
+                            Icons.cloud_upload_outlined,
+                            color: AppColors.warning,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text.rich(
+                              TextSpan(
+                                children: [
+                                  TextSpan(
+                                    text: '$_pending scan menunggu sinkronisasi.',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  const TextSpan(
+                                    text: ' Data ini tetap tersimpan setelah update.',
+                                  ),
+                                ],
+                              ),
+                              style: const TextStyle(
+                                fontSize: 14,
+                                height: 1.4,
+                                color: AppColors.warningText,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ], 16),
+              ),
             ),
-            if (required) ...[
-              const SizedBox(height: 6),
-              const Text(
-                'Versi ini sudah tidak didukung. Update untuk melanjutkan scan.',
-                style: TextStyle(fontSize: 13),
-              ),
-            ],
-            if ((latest.releaseNotes ?? '').isNotEmpty) ...[
-              const SizedBox(height: 12),
-              Text(
-                latest.releaseNotes!,
-                style: const TextStyle(fontSize: 13, height: 1.4),
-              ),
-            ],
-            if (_pending > 0) ...[
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Colors.amber.shade50,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  '$_pending scan menunggu sinkronisasi. Data ini tetap '
-                  'tersimpan setelah update.',
-                  style: TextStyle(fontSize: 12, color: Colors.amber.shade900),
-                ),
-              ),
-            ],
-            const SizedBox(height: 16),
-            ..._phaseContent(required),
-          ],
-        ),
+          ),
+          Padding(
+            padding: EdgeInsets.fromLTRB(24, 0, 24, 16 + padding.bottom),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (_phase == _Phase.downloading)
+                  const FilledButton(onPressed: null, child: Text('Mengunduh…'))
+                else
+                  FilledButton.icon(
+                    onPressed: _startUpdate,
+                    icon: const Icon(Icons.download_rounded),
+                    label: Text(switch (_phase) {
+                      _Phase.readyToInstall => 'Buka installer',
+                      _Phase.failed => 'Coba lagi',
+                      _ => 'Update sekarang',
+                    }),
+                  ),
+                if (!required && _phase != _Phase.downloading) ...[
+                  const SizedBox(height: 4),
+                  TextButton(onPressed: _later, child: const Text('Nanti')),
+                ],
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  List<Widget> _phaseContent(bool required) {
-    switch (_phase) {
-      case _Phase.downloading:
-        final pct = _progress == null ? '' : ' ${(_progress! * 100).round()}%';
-        return [
-          LinearProgressIndicator(value: _progress),
-          const SizedBox(height: 8),
-          Text(
-            'Mengunduh$pct${_source.isEmpty ? '' : ' dari $_source'}',
-            style: const TextStyle(fontSize: 12),
+  Widget _progressCard() {
+    final pct = _progress == null ? null : (_progress! * 100).round();
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        border: Border.all(color: AppColors.border),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Expanded(
+                child: Text(
+                  _source.isEmpty ? 'Mengunduh' : 'Mengunduh dari $_source',
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (pct != null)
+                Text(
+                  '$pct%',
+                  style: const TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.action,
+                  ),
+                ),
+            ],
           ),
-          const SizedBox(height: 8),
-        ];
-      case _Phase.readyToInstall:
-        return [
-          const Text(
-            'Unduhan selesai. Ikuti layar instalasi Android. Jika diminta, '
-            'izinkan "Instal aplikasi tak dikenal" untuk GR Scanner.',
-            style: TextStyle(fontSize: 13),
+          const SizedBox(height: 10),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(5),
+            child: LinearProgressIndicator(
+              value: _progress,
+              minHeight: 10,
+              backgroundColor: AppColors.actionTint,
+            ),
           ),
-          const SizedBox(height: 8),
-          _buttons(primary: 'Buka Installer', required: required),
-        ];
-      case _Phase.failed:
-        return [
-          Text(
-            _error,
-            style: TextStyle(fontSize: 13, color: Colors.red.shade700),
-          ),
-          const SizedBox(height: 8),
-          _buttons(primary: 'Coba Lagi', required: required),
-        ];
-      case _Phase.prompt:
-      case _Phase.idle:
-        return [_buttons(primary: 'Update Sekarang', required: required)];
-    }
-  }
-
-  Widget _buttons({required String primary, required bool required}) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.end,
-      children: [
-        if (!required)
-          TextButton(onPressed: _later, child: const Text('Nanti')),
-        const SizedBox(width: 8),
-        FilledButton(onPressed: _startUpdate, child: Text(primary)),
-      ],
+        ],
+      ),
     );
   }
 }

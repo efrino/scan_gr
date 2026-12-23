@@ -26,6 +26,9 @@ class PendingScanService {
   /// ikut diperbarui saat sync berjalan di latar belakang.
   static final ValueNotifier<int> changes = ValueNotifier(0);
 
+  /// Barcode terakhir yang selesai terkirim dari antrean (latar belakang/sync).
+  static final ValueNotifier<String?> lastSent = ValueNotifier(null);
+
   /// Barcode yang POST-nya masih berjalan (mis. dilanjutkan di latar belakang
   /// oleh ScanPage). Dilewati syncAll agar tidak terkirim dua kali.
   static final Set<String> _inFlight = {};
@@ -67,6 +70,7 @@ class PendingScanService {
     required String barcode,
     required String nik,
     String qty = '',
+    String nopol = '',
     Map<String, dynamic>? labelboxData,
   }) async {
     final list = await getAll();
@@ -86,6 +90,8 @@ class PendingScanService {
     };
 
     if (labelboxData != null) entry.addAll(labelboxData);
+    // Setelah addAll: data dari server bisa membawa nopol kosong.
+    entry['nopol'] = nopol;
 
     list.add(entry);
     await _save(list);
@@ -116,6 +122,7 @@ class PendingScanService {
       if (isDone(resp.body)) {
         debugPrint('[PendingScanService] latar belakang ✓ barcode=$barcode → hapus dari cache');
         await remove(barcode);
+        lastSent.value = barcode;
       } else {
         debugPrint('[PendingScanService] latar belakang ✗ barcode=$barcode tetap di cache');
       }
@@ -140,8 +147,14 @@ class PendingScanService {
     }
   }
 
-  /// Sync otomatis berkala selama aplikasi di depan. Aman dipanggil berulang.
+  /// Halaman yang sedang memakai sync otomatis. Beranda baru bisa dibuat
+  /// sebelum Beranda lama dibuang, jadi timer baru berhenti saat tak ada lagi.
+  static int _autoUsers = 0;
+
+  /// Sync otomatis berkala selama aplikasi di depan. Pasangkan dengan
+  /// [stopAutoSync] di dispose.
   static void startAutoSync() {
+    _autoUsers++;
     _autoTimer ??= Timer.periodic(autoSyncInterval, (_) async {
       // Tanpa sesi, POST pasti 401 dan memaksa buka halaman login berulang.
       final prefs = await SharedPreferences.getInstance();
@@ -151,6 +164,8 @@ class PendingScanService {
   }
 
   static void stopAutoSync() {
+    if (_autoUsers > 0) _autoUsers--;
+    if (_autoUsers > 0) return;
     _autoTimer?.cancel();
     _autoTimer = null;
   }
@@ -162,6 +177,17 @@ class PendingScanService {
       return raw.first as Map<String, dynamic>;
     }
     return null;
+  }
+
+  /// Kiriman sebelumnya bisa sudah tercatat walau jawabannya hilang, dan balasan
+  /// SAP untuk label yang sudah discan tidak selalu dikenali [isDone].
+  static Future<bool> _isScanned(String barcode) async {
+    final resp = await ApiClient.get(
+      Uri.parse('${ApiConstants.baseUrl}/scan/get-labelbox')
+          .replace(queryParameters: {'barcode': barcode}),
+    );
+    final labelbox = _extractLabelboxData(jsonDecode(resp.body)['data']);
+    return (labelbox?['is_scanned'] as String?)?.toUpperCase() == 'Y';
   }
 
   // ── Sync ──────────────────────────────────────────────────────────────────
@@ -233,7 +259,13 @@ class PendingScanService {
           debugPrint('[PendingScanService]   POST scan-labelbox barcode=$barcode | nik=$nik | qty=$qty');
           final postResp = await ApiClient.post(
             Uri.parse('${ApiConstants.baseUrl}/scan/scan-labelbox'),
-            body: jsonEncode({'barcode': barcode, 'nik': nik, 'qty': qty}),
+            body: jsonEncode({
+              'barcode': barcode,
+              'nik': nik,
+              'qty': qty,
+              // Kosong untuk antrean dari versi sebelum ada nopol.
+              'nopol': item['nopol'] as String? ?? '',
+            }),
           );
           debugPrint('[PendingScanService]   POST ← ${postResp.statusCode}');
           debugPrint('[PendingScanService]   body: ${postResp.body}');
@@ -241,9 +273,10 @@ class PendingScanService {
           timeouts = 0;
           // Termasuk balasan "sudah discan/diproses": request sebelumnya ternyata
           // sudah masuk server, jadi bukan error yang perlu diulang.
-          if (isDone(postResp.body)) {
+          if (isDone(postResp.body) || await _isScanned(barcode)) {
             debugPrint('[PendingScanService]   ✓ berhasil/duplikat sync barcode=$barcode → hapus dari cache');
             await remove(barcode);
+            lastSent.value = barcode;
             synced++;
           } else {
             debugPrint('[PendingScanService]   ✗ server tolak (SAP error) barcode=$barcode, tetap di cache');

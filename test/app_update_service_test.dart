@@ -23,6 +23,15 @@ void main() {
     ]);
   });
 
+  test('server memberi alamat IP: domain ikut jadi cadangan', () {
+    const ip = 'http://192.168.10.157/portal-supplier/public/apk/a.apk';
+    expect(info(local: ip).downloadUrls, [
+      github,
+      ip,
+      'https://mspin.newarmada.biz/portal-supplier/public/apk/a.apk',
+    ]);
+  });
+
   test('tanpa apk_url_local: hanya GitHub', () {
     expect(info().downloadUrls, [github]);
     expect(info(local: '').downloadUrls, [github]);
